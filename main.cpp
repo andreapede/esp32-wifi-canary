@@ -959,6 +959,10 @@ static void handleButton() {
         const int clearedScore = g_score;
         g_score = 0;
         g_scoreReason[0] = '\0';
+        g_lastSource[0] = '\0';
+        g_lastSsid[0] = '\0';
+        g_lastEventChannel = -1;
+        g_lastEventRssi = -127;
         Serial.println("[canary] score reset to 0");
         emitEvent("reset", "button", -clearedScore, "button score reset");
     }
@@ -1054,8 +1058,16 @@ void loop() {
     const uint32_t freeHeap = ESP.getFreeHeap();
     if (freeHeap < g_minFreeHeap) g_minFreeHeap = freeHeap;
 
+    const BoardTelemetry telemetry = {
+        g_apCount,
+        g_curChannel,
+        g_probeSampled,
+        static_cast<uint8_t>(g_baselineScansDone),
+        g_config.baselineScans,
+        false,
+    };
     boardTick(g_state, g_score, g_scoreReason, g_lastSource, g_lastSsid,
-              g_lastEventChannel, g_lastEventRssi, g_baselineLearned);
+              g_lastEventChannel, g_lastEventRssi, g_baselineLearned, &telemetry);
     channelHop();
     drainDeauthQueue();
     drainPwnaQueue();

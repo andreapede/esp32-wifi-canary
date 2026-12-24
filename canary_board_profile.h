@@ -13,6 +13,7 @@ enum BoardKind : uint8_t {
     BOARD_CORE2_AWS,
     BOARD_M5STICKC_PLUS_SE,
     BOARD_T_DONGLE_C5,
+    BOARD_WAVESHARE_C6_LCD_147,
 };
 
 struct BoardProfile {
@@ -40,7 +41,9 @@ constexpr BoardProfile profileFor(BoardKind kind) {
                ? BoardProfile{"m5stack-core2-aws", false, true, true, true, true, false}
            : kind == BOARD_M5STICKC_PLUS_SE
                ? BoardProfile{"m5stickc-plus-se", false, true, true, false, true, false}
-               : BoardProfile{"lilygo-t-dongle-c5", true, true, false, false, true, true};
+           : kind == BOARD_T_DONGLE_C5
+               ? BoardProfile{"lilygo-t-dongle-c5", true, true, false, false, true, true}
+               : BoardProfile{"waveshare-esp32-c6-lcd-147", true, true, false, false, true, false};
 }
 
 }  // namespace canary

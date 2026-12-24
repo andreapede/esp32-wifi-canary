@@ -1,5 +1,7 @@
 # Travel WiFi Canary
 
+> **Fork Notice:** This repository is a fork of [simeononsecurity/esp32-wifi-canary](https://github.com/simeononsecurity/esp32-wifi-canary), extending the upstream passive 2.4 GHz WiFi Canary firmware with native support and a live landscape 320×172 ST7789 dashboard for the **Waveshare ESP32-C6-LCD-1.47 (-H)**.
+
 A local WiFi threat-awareness sensor for ESP32 boards. Atom Lite stays the primary target.
 
 Plug it in. It learns your environment. It watches quietly. The RGB LED tells you what it sees.
@@ -199,6 +201,18 @@ No external components required.
 
 Seven more profiles share the same detection core. See `docs/hardware-matrix.md` for build status and `docs/context/target-devices-and-pins.md` for pins, libraries, and target order. The sibling-repository PlatformIO comparison is in `docs/context/`. These profiles have build verification only. No live hardware result is claimed in this branch.
 
+### Waveshare ESP32-C6-LCD-1.47 (-H) *(hardware-verified in this fork)*
+
+| Component | Detail |
+|-----------|--------|
+| MCU | ESP32-C6FH4 (RISC-V 160 MHz, 4 MB Flash, 2.4 GHz Wi-Fi 6) |
+| Display | 1.47" IPS ST7789 (172×320, landscape 320×172 via SPI: `SCK=7`, `MISO=5`, `MOSI=6`, `CS=14`, `DC=15`, `RST=21`, `BL=22` PWM) |
+| LED | Onboard WS2812 RGB LED (`GPIO 8`, `NEO_GRB`) |
+| Button | Onboard `BOOT` button (`GPIO 9`, active-low — AP dump + score reset) |
+| USB | Native ESP32-C6 USB Serial/JTAG (`ARDUINO_USB_MODE=1`, `ARDUINO_USB_CDC_ON_BOOT=1`) |
+
+The landscape dashboard shows live threat state and score, AP count, current hopping channel (`1`/`6`/`11`), probe counter, baseline progress bar, last detection details, scan indicator, and uptime with flicker-free partial updates.
+
 ---
 
 ## Building and Flashing
@@ -208,6 +222,9 @@ cd wifi-canary
 
 # Flash to Atom Lite
 pio run -e atom-lite --target upload
+
+# Flash to Waveshare ESP32-C6-LCD-1.47 (-H)
+pio run -e waveshare-esp32-c6-lcd-147 --target upload
 
 # Open serial monitor (115200 baud)
 pio device monitor -b 115200

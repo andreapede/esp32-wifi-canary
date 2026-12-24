@@ -16,6 +16,7 @@ static void test_all_profiles_have_stable_ids() {
     TEST_ASSERT_EQUAL_STRING("m5stack-core2-aws", profileFor(BOARD_CORE2_AWS).id);
     TEST_ASSERT_EQUAL_STRING("m5stickc-plus-se", profileFor(BOARD_M5STICKC_PLUS_SE).id);
     TEST_ASSERT_EQUAL_STRING("lilygo-t-dongle-c5", profileFor(BOARD_T_DONGLE_C5).id);
+    TEST_ASSERT_EQUAL_STRING("waveshare-esp32-c6-lcd-147", profileFor(BOARD_WAVESHARE_C6_LCD_147).id);
 }
 
 static void test_capabilities_match_physical_outputs() {
@@ -26,6 +27,10 @@ static void test_capabilities_match_physical_outputs() {
     TEST_ASSERT_TRUE(profileFor(BOARD_CORE2_AWS).haptic);
     TEST_ASSERT_TRUE(profileFor(BOARD_M5STICKC_PLUS_SE).audio);
     TEST_ASSERT_TRUE(profileFor(BOARD_T_DONGLE_C5).experimental);
+    TEST_ASSERT_TRUE(profileFor(BOARD_WAVESHARE_C6_LCD_147).rgbLed);
+    TEST_ASSERT_TRUE(profileFor(BOARD_WAVESHARE_C6_LCD_147).display);
+    TEST_ASSERT_TRUE(profileFor(BOARD_WAVESHARE_C6_LCD_147).button);
+    TEST_ASSERT_FALSE(profileFor(BOARD_WAVESHARE_C6_LCD_147).audio);
 }
 
 int main(int, char**) {
