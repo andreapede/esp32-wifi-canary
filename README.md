@@ -221,10 +221,50 @@ The `waveshare-esp32-c6-lcd-147` environment also enables `-DCANARY_BLE_BEACON` 
 - **BTHome v2 sensors (auto-discovered in Home Assistant via Shelly Gen2/3 Bluetooth Proxy or ESPHome BT Proxy):**
   - `0x00` Packet ID
   - `0x09` Count (`uint8`) — Threat Score
-  - `0x26` Problem (`binary_sensor`) — `on` when Caution or Alert
-  - `0x28` Safety (`binary_sensor`) — `on` (unsafe) when Alert
+  - `0x26` Problem (`binary_sensor`) — `on` (`Problem`) when Caution or Alert
+  - `0x28` Safety (`binary_sensor`) — `on` (`Unsafe`) when Alert
   - `0x3D` Count (`uint16`) — Observed AP count
   - `0x53` Text (UTF-8, up to 19 chars) — Current status / last detection summary (e.g. `Normal`, `Deauth ALERT`, `OpenClone:<SSID>`, `Pwnagotchi DEAUTH`)
+
+##### Home Assistant + Shelly Gen2/3 Bluetooth Proxy Integration
+
+1. **Enable BLE Proxy on your Shelly Gen2/Gen3 devices** (e.g. Shelly Pro / Plus):
+   - In the Shelly Web UI: **Settings → Bluetooth → Enable Bluetooth**.
+   - In Home Assistant: **Settings → Devices & services → Shelly → Configure** → set **Bluetooth scanner** to **Passive** (this installs and starts the `aioshelly_ble_integration` script on the Shelly — keep it **Running** with **Run on startup** enabled).
+   - Enable it on every Shelly Gen2/3 near the Canary; Home Assistant automatically combines all proxies and uses the strongest RSSI.
+2. **Add the BTHome device:** Home Assistant automatically discovers `WiFiCanary` under **Settings → Devices & services → BTHome**.
+3. **Entity naming note (`<mac4>` suffix):** Home Assistant's BTHome integration automatically appends the **last 4 hex characters of the board's BLE MAC address** to the entity IDs (for example `sensor.wificanary_<mac4>_text`, `binary_sensor.wificanary_<mac4>_problem`, `binary_sensor.wificanary_<mac4>_safety`, `sensor.wificanary_<mac4>_count`, `sensor.wificanary_<mac4>_count_2`). Check your exact IDs under **Developer tools → States** (filter `wificanary`).
+4. **Example Home Assistant automation with Pushover** (normal priority for Caution, high priority + siren for Alert; replace `<mac4>` with your board's 4-char suffix):
+
+```yaml
+alias: "WiFi Canary - Pushover Alert"
+description: "Pushover notification on Caution (priority 0) and Alert (priority 1)"
+mode: queued
+triggers:
+  - trigger: state
+    entity_id: binary_sensor.wificanary_<mac4>_problem
+    to: "on"
+    id: caution
+  - trigger: state
+    entity_id: binary_sensor.wificanary_<mac4>_safety
+    to: "on"
+    id: alert
+conditions: []
+actions:
+  - action: notify.pushover
+    data:
+      title: >
+        {{ '🚨 WiFi Canary ALERT' if trigger.id == 'alert' else '⚠️ WiFi Canary CAUTION' }}
+      message: >
+        {{ states('sensor.wificanary_<mac4>_text') }} |
+        Score: {{ states('sensor.wificanary_<mac4>_count') }} |
+        APs: {{ states('sensor.wificanary_<mac4>_count_2') }}
+      data:
+        priority: "{{ 1 if trigger.id == 'alert' else 0 }}"
+        sound: "{{ 'siren' if trigger.id == 'alert' else 'pushover' }}"
+```
+
+*(Note: in Home Assistant's visual editor, `problem` displays as `Problem`/`OK` and `safety` displays as `Unsafe`/`Safe`, while their underlying YAML states are always `"on"`/`"off"`.)*
 
 ---
 
