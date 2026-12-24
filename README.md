@@ -213,6 +213,18 @@ Seven more profiles share the same detection core. See `docs/hardware-matrix.md`
 
 The landscape dashboard shows live threat state and score, AP count, current hopping channel (`1`/`6`/`11`), probe counter, baseline progress bar, last detection details, scan indicator, and uptime with flicker-free partial updates.
 
+#### BLE BTHome v2 Beacon (Home Assistant / Shelly Bluetooth Proxy)
+
+The `waveshare-esp32-c6-lcd-147` environment also enables `-DCANARY_BLE_BEACON` (`canary_ble_beacon.h`), broadcasting non-connectable **BTHome v2** BLE advertisements (`WiFiCanary`, service UUID `0xFCD2`, +9 dBm) while keeping Wi-Fi strictly passive (promiscuous mode pauses briefly for each burst):
+- **Heartbeat:** 500 ms burst every 30 s
+- **Immediate alert:** 800 ms burst on any state or score change
+- **BTHome v2 sensors (auto-discovered in Home Assistant via Shelly Gen2/3 Bluetooth Proxy or ESPHome BT Proxy):**
+  - `0x00` Packet ID
+  - `0x09` Count (`uint8`) — Threat Score
+  - `0x26` Problem (`binary_sensor`) — `on` when Caution or Alert
+  - `0x28` Safety (`binary_sensor`) — `on` (unsafe) when Alert
+  - `0x3D` Count (`uint16`) — Observed AP count
+
 ---
 
 ## Building and Flashing

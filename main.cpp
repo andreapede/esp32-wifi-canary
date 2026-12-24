@@ -30,6 +30,7 @@
 #include "canary_storage.h"
 #include "canary_event_log.h"
 #include "canary_board.h"
+#include "canary_ble_beacon.h"
 
 using namespace canary;
 
@@ -98,6 +99,7 @@ static const size_t  HOP_CHANNEL_COUNT = 3;
 
 // ── Misc ──────────────────────────────────────────────────────
 #define HEARTBEAT_MS             30000
+#define BLE_BEACON_INTERVAL_MS   30000
 
 // ============================================================
 // DEVICE STATE
@@ -920,10 +922,36 @@ static void updateState() {
 }
 
 // ============================================================
-// HEARTBEAT
+// HEARTBEAT & BLE BEACON
 // ============================================================
 
 static unsigned long g_lastHeartbeat = 0;
+static unsigned long g_lastBleBeacon = 0;
+static int           g_lastBleScore  = -1;
+static CanaryState   g_lastBleState  = STATE_STARTUP;
+
+static void sendBleBeaconBurst(uint16_t burstMs = kBleDefaultBurstMs) {
+#if defined(CANARY_BLE_BEACON)
+    const bool wasPromisc = g_promisc;
+    if (wasPromisc) promiscStop();
+    bleBeaconBroadcast(g_state, g_score, g_apCount, burstMs);
+    g_lastBleBeacon = millis();
+    g_lastBleScore = g_score;
+    g_lastBleState = g_state;
+    if (wasPromisc) promiscStart();
+#else
+    (void)burstMs;
+#endif
+}
+
+static void tickBleBeacon() {
+#if defined(CANARY_BLE_BEACON)
+    const unsigned long now = millis();
+    const bool changed = (g_state != g_lastBleState) || (g_score != g_lastBleScore);
+    if (!changed && now - g_lastBleBeacon < BLE_BEACON_INTERVAL_MS) return;
+    sendBleBeaconBurst(changed ? kBleAlertBurstMs : kBleDefaultBurstMs);
+#endif
+}
 
 static void printHeartbeat() {
     if (millis() - g_lastHeartbeat < HEARTBEAT_MS) return;
@@ -1022,6 +1050,7 @@ void setup() {
 
     WiFi.mode(WIFI_STA);
     WiFi.disconnect();
+    bleBeaconBegin();
 #if defined(CANARY_BOARD_T_DONGLE_C5)
     g_radio2gReady = esp_wifi_set_band_mode(WIFI_BAND_MODE_2G_ONLY) == ESP_OK;
     if (!g_radio2gReady)
@@ -1047,6 +1076,7 @@ void setup() {
 
     Serial.println("[canary] setup done — starting baseline learning");
     emitEvent("boot", nullptr, 0, "starting baseline learning");
+    sendBleBeaconBurst();
 }
 
 // ============================================================
@@ -1080,6 +1110,7 @@ void loop() {
 
     scoreDecay();
     updateState();
+    tickBleBeacon();
     printHeartbeat();
     handleButton();
     handleSerialCommands();
