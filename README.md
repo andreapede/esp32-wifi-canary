@@ -215,15 +215,16 @@ The landscape dashboard shows live threat state and score, AP count, current hop
 
 #### BLE BTHome v2 Beacon (Home Assistant / Shelly Bluetooth Proxy)
 
-The `waveshare-esp32-c6-lcd-147` environment also enables `-DCANARY_BLE_BEACON` (`canary_ble_beacon.h`), broadcasting non-connectable **BTHome v2** BLE advertisements (`WiFiCanary`, service UUID `0xFCD2`, +9 dBm) while keeping Wi-Fi strictly passive (promiscuous mode pauses briefly for each burst):
-- **Heartbeat:** 500 ms burst every 30 s
-- **Immediate alert:** 800 ms burst on any state or score change
+The `waveshare-esp32-c6-lcd-147` environment also enables `-DCANARY_BLE_BEACON` (`canary_ble_beacon.h`), broadcasting non-connectable **BTHome v2** BLE advertisements (`WiFiCanary`, service UUID `0xFCD2`, +9 dBm) while keeping Wi-Fi strictly passive (promiscuous mode pauses briefly for each 2-packet burst):
+- **Heartbeat:** 2 × 350 ms packets every 30 s
+- **Immediate alert:** 2 × 450 ms packets on any state, score, or reason change (Text packet sent first so automations read the updated reason)
 - **BTHome v2 sensors (auto-discovered in Home Assistant via Shelly Gen2/3 Bluetooth Proxy or ESPHome BT Proxy):**
   - `0x00` Packet ID
   - `0x09` Count (`uint8`) — Threat Score
   - `0x26` Problem (`binary_sensor`) — `on` when Caution or Alert
   - `0x28` Safety (`binary_sensor`) — `on` (unsafe) when Alert
   - `0x3D` Count (`uint16`) — Observed AP count
+  - `0x53` Text (UTF-8, up to 19 chars) — Current status / last detection summary (e.g. `Normal`, `Deauth ALERT`, `OpenClone:<SSID>`, `Pwnagotchi DEAUTH`)
 
 ---
 

@@ -929,15 +929,20 @@ static unsigned long g_lastHeartbeat = 0;
 static unsigned long g_lastBleBeacon = 0;
 static int           g_lastBleScore  = -1;
 static CanaryState   g_lastBleState  = STATE_STARTUP;
+static char          g_lastBleReason[72] = "";
 
 static void sendBleBeaconBurst(uint16_t burstMs = kBleDefaultBurstMs) {
 #if defined(CANARY_BLE_BEACON)
     const bool wasPromisc = g_promisc;
     if (wasPromisc) promiscStop();
-    bleBeaconBroadcast(g_state, g_score, g_apCount, burstMs);
+    bleBeaconBroadcast(g_state, g_score, g_apCount, g_scoreReason, g_lastSsid,
+                       static_cast<uint8_t>(g_baselineScansDone),
+                       g_config.baselineScans, burstMs);
     g_lastBleBeacon = millis();
     g_lastBleScore = g_score;
     g_lastBleState = g_state;
+    strncpy(g_lastBleReason, g_scoreReason, sizeof(g_lastBleReason) - 1);
+    g_lastBleReason[sizeof(g_lastBleReason) - 1] = '\0';
     if (wasPromisc) promiscStart();
 #else
     (void)burstMs;
@@ -947,7 +952,9 @@ static void sendBleBeaconBurst(uint16_t burstMs = kBleDefaultBurstMs) {
 static void tickBleBeacon() {
 #if defined(CANARY_BLE_BEACON)
     const unsigned long now = millis();
-    const bool changed = (g_state != g_lastBleState) || (g_score != g_lastBleScore);
+    const bool changed = (g_state != g_lastBleState) ||
+                         (g_score != g_lastBleScore) ||
+                         (strcmp(g_scoreReason, g_lastBleReason) != 0);
     if (!changed && now - g_lastBleBeacon < BLE_BEACON_INTERVAL_MS) return;
     sendBleBeaconBurst(changed ? kBleAlertBurstMs : kBleDefaultBurstMs);
 #endif

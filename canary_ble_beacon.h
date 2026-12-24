@@ -2,6 +2,8 @@
 
 #include <Arduino.h>
 #include <stdint.h>
+#include <stdio.h>
+#include <string.h>
 
 #include "canary_core.h"
 #include "canary_event.h"
@@ -16,26 +18,115 @@ namespace canary {
 
 constexpr const char* kBleBeaconName = "WiFiCanary";
 constexpr uint16_t kBthomeServiceUuid = 0xFCD2;
-constexpr uint16_t kBleDefaultBurstMs = 500;
-constexpr uint16_t kBleAlertBurstMs = 800;
+constexpr uint16_t kBleDefaultBurstMs = 350;  // per packet (2 packets = 700 ms)
+constexpr uint16_t kBleAlertBurstMs = 450;    // per packet (2 packets = 900 ms)
+constexpr size_t kBleMaxTextLen = 19;         // 31 - 3(flags) - 4(svc hdr) - 1(0x40) - 2(pktId) - 2(0x53+len)
 
 static bool g_bleReady = false;
 static uint8_t g_blePacketId = 0;
+
+inline void bleFormatSummary(char* out, size_t cap, CanaryState state,
+                             const char* reason, const char* ssid,
+                             uint8_t baseDone, uint8_t baseTarget) {
+    if (!out || cap == 0) return;
+    const char* safeSsid = (ssid && ssid[0]) ? ssid : "";
+    if (reason && reason[0]) {
+        if (strstr(reason, "pwnagotchi") && strstr(reason, "ACTIVE")) {
+            snprintf(out, cap, "Pwnagotchi DEAUTH");
+        } else if (strstr(reason, "pwnagotchi")) {
+            snprintf(out, cap, "Pwnagotchi passive");
+        } else if (strstr(reason, "Pineapple")) {
+            if (safeSsid[0]) snprintf(out, cap, "Pineapple:%s", safeSsid);
+            else snprintf(out, cap, "WiFi Pineapple");
+        } else if (strstr(reason, "original AP gone")) {
+            if (safeSsid[0]) snprintf(out, cap, "AP Gone:%s", safeSsid);
+            else snprintf(out, cap, "Orig AP Gone+Clone");
+        } else if (strstr(reason, "open clone")) {
+            if (safeSsid[0]) snprintf(out, cap, "OpenClone:%s", safeSsid);
+            else snprintf(out, cap, "Open Clone");
+        } else if (strstr(reason, "security downgrade")) {
+            if (safeSsid[0]) snprintf(out, cap, "Downgrade:%s", safeSsid);
+            else snprintf(out, cap, "Sec Downgrade");
+        } else if (strstr(reason, "dup SSID")) {
+            if (safeSsid[0]) snprintf(out, cap, "DupVendor:%s", safeSsid);
+            else snprintf(out, cap, "Dup SSID Vendor");
+        } else if (strstr(reason, "broadcast deauth")) {
+            snprintf(out, cap, "Broadcast Deauth");
+        } else if (strstr(reason, "deauth/disassoc") && strstr(reason, "alert")) {
+            snprintf(out, cap, "Deauth ALERT");
+        } else if (strstr(reason, "deauth/disassoc")) {
+            snprintf(out, cap, "Deauth Burst");
+        } else if (strstr(reason, "probe request") && strstr(reason, "attack")) {
+            snprintf(out, cap, "Probe Flood ALERT");
+        } else if (strstr(reason, "probe request")) {
+            snprintf(out, cap, "Probe Flood");
+        } else if (strstr(reason, "beacon/SSID flood") && strstr(reason, "very high")) {
+            snprintf(out, cap, "Beacon Flood ALERT");
+        } else if (strstr(reason, "beacon/SSID flood")) {
+            snprintf(out, cap, "Beacon Flood");
+        } else {
+            snprintf(out, cap, "%s", reason);
+        }
+    } else if (state == STATE_STARTUP) {
+        snprintf(out, cap, "Learning %u/%u", baseDone, baseTarget ? baseTarget : 3);
+    } else {
+        snprintf(out, cap, "Normal");
+    }
+    if (strlen(out) > kBleMaxTextLen) {
+        out[kBleMaxTextLen] = '\0';
+    }
+}
+
+inline bool bleAdvertisePacket(const NimBLEAdvertisementData& advData, uint16_t burstMs) {
+    NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
+    adv->stop();
+    adv->setConnectableMode(BLE_GAP_CONN_MODE_NON);
+    adv->enableScanResponse(false);
+    adv->setMinInterval(32);  // 20 ms
+    adv->setMaxInterval(48);  // 30 ms
+    adv->setAdvertisementData(advData);
+    if (!adv->start(0)) return false;
+    delay(burstMs);
+    adv->stop();
+    return true;
+}
 
 inline void bleBeaconBegin() {
     if (g_bleReady) return;
     NimBLEDevice::init("");
     NimBLEDevice::setPower(9, NimBLETxPowerType::Advertise);
     g_bleReady = true;
-    Serial.printf("[canary] ble beacon ready: addr=%s name=%s (BTHome v2)\n",
+    Serial.printf("[canary] ble beacon ready: addr=%s name=%s (BTHome v2 + Text)\n",
                   NimBLEDevice::getAddress().toString().c_str(), kBleBeaconName);
 }
 
 inline void bleBeaconBroadcast(CanaryState state, int score, int apCount,
+                               const char* reason, const char* ssid,
+                               uint8_t baseDone, uint8_t baseTarget,
                                uint16_t burstMs = kBleDefaultBurstMs) {
     if (!g_bleReady) return;
 
-    const uint8_t pktId = ++g_blePacketId;
+    // Packet 1: BTHome v2 Text (0x53) so HA updates text BEFORE Problem/Safety trigger fires.
+    char textBuf[kBleMaxTextLen + 1];
+    bleFormatSummary(textBuf, sizeof(textBuf), state, reason, ssid, baseDone, baseTarget);
+    const uint8_t textLen = static_cast<uint8_t>(strlen(textBuf));
+    const uint8_t textPktId = ++g_blePacketId;
+
+    uint8_t textPayload[5 + kBleMaxTextLen];
+    textPayload[0] = 0x40;        // BTHome v2, unencrypted
+    textPayload[1] = 0x00;        // 0x00: packet_id
+    textPayload[2] = textPktId;
+    textPayload[3] = 0x53;        // 0x53: text (UTF-8)
+    textPayload[4] = textLen;
+    memcpy(textPayload + 5, textBuf, textLen);
+
+    NimBLEAdvertisementData textAdv;
+    textAdv.setFlags(BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP);
+    textAdv.setServiceData(NimBLEUUID(kBthomeServiceUuid), textPayload, 5 + textLen);
+    const bool textOk = bleAdvertisePacket(textAdv, burstMs);
+
+    // Packet 2: Name + numeric/binary BTHome v2 sensors (31 bytes exact).
+    const uint8_t sensorPktId = ++g_blePacketId;
     const uint8_t clampedScore =
         score < 0 ? 0 : (score > 255 ? 255 : static_cast<uint8_t>(score));
     const uint16_t clampedAps =
@@ -43,11 +134,9 @@ inline void bleBeaconBroadcast(CanaryState state, int score, int apCount,
     const uint8_t problem = state >= STATE_CAUTION ? 1 : 0;
     const uint8_t safety = state >= STATE_ALERT ? 1 : 0;
 
-    // BTHome v2 unencrypted service data (object IDs in strict ascending order).
-    // Total legacy AD packet: 3 (flags) + 12 (name "WiFiCanary") + 16 (service data) = 31 bytes.
-    const uint8_t bthome[12] = {
+    const uint8_t sensorPayload[12] = {
         0x40,                                                // BTHome v2, unencrypted
-        0x00, pktId,                                         // 0x00: packet_id (uint8)
+        0x00, sensorPktId,                                   // 0x00: packet_id (uint8)
         0x09, clampedScore,                                  // 0x09: count (uint8) = threat score
         0x26, problem,                                       // 0x26: problem (0=OK, 1=caution/alert)
         0x28, safety,                                        // 0x28: safety (0=safe, 1=alert)
@@ -55,24 +144,15 @@ inline void bleBeaconBroadcast(CanaryState state, int score, int apCount,
               static_cast<uint8_t>((clampedAps >> 8) & 0xFF),
     };
 
-    NimBLEAdvertisementData advData;
-    advData.setFlags(BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP);
-    advData.setName(kBleBeaconName, true);
-    advData.setServiceData(NimBLEUUID(kBthomeServiceUuid), bthome, sizeof(bthome));
+    NimBLEAdvertisementData sensorAdv;
+    sensorAdv.setFlags(BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP);
+    sensorAdv.setName(kBleBeaconName, true);
+    sensorAdv.setServiceData(NimBLEUUID(kBthomeServiceUuid), sensorPayload, sizeof(sensorPayload));
+    const bool sensorOk = bleAdvertisePacket(sensorAdv, burstMs);
 
-    NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
-    adv->stop();
-    adv->setConnectableMode(BLE_GAP_CONN_MODE_NON);
-    adv->enableScanResponse(false);
-    adv->setMinInterval(32);   // 20 ms
-    adv->setMaxInterval(48);   // 30 ms
-    adv->setAdvertisementData(advData);
-
-    if (adv->start(0)) {
-        delay(burstMs);
-        adv->stop();
-        Serial.printf("[canary] ble beacon: seq=%u state=%s score=%u aps=%u problem=%u safety=%u\n",
-                      pktId, stateName(state), clampedScore, clampedAps, problem, safety);
+    if (textOk && sensorOk) {
+        Serial.printf("[canary] ble beacon: seq=%u/%u state=%s score=%u aps=%u text=\"%s\"\n",
+                      textPktId, sensorPktId, stateName(state), clampedScore, clampedAps, textBuf);
     } else {
         Serial.println("[canary] ble beacon: adv start failed");
     }
@@ -81,7 +161,8 @@ inline void bleBeaconBroadcast(CanaryState state, int score, int apCount,
 #else
 
 inline void bleBeaconBegin() {}
-inline void bleBeaconBroadcast(CanaryState, int, int, uint16_t = 0) {}
+inline void bleBeaconBroadcast(CanaryState, int, int, const char*, const char*,
+                               uint8_t, uint8_t, uint16_t = 0) {}
 
 #endif
 
