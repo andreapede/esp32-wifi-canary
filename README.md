@@ -240,13 +240,10 @@ with no visible APs can also trigger recovery. Serial observation events use
 `radio_recovery`. Heartbeats include cumulative `radio_restarts` and consecutive
 `scan_failures` (saturated at three).
 
-**Home Assistant:** Monitor the BTHome Text entity for `WiFi unavailable`.
-Problem and Safety follow the threat state and can both remain off during
-recovery. Replace the example entity ID with the one assigned to your device.
-
-```jinja
-{{ states('sensor.wificanary_text') == 'WiFi unavailable' }}
-```
+**Home Assistant.** Use the **WiFi unavailable** binary sensor from the
+[diagnostics package](#c6-home-assistant-diagnostics) for recovery alerts.
+It follows Count 9 even when a threat takes priority on the display. Problem
+and Safety follow the threat score and can both remain off during recovery.
 
 **Troubleshooting:** Open the serial monitor at 115200 baud. After a successful
 recovery, `scan_failures` returns to zero and `radio_restarts` retains its value
@@ -323,12 +320,9 @@ profile), D (downgrade), O (open on the original AP) and C (new open clone).
 When the last incident ends, the normal summaries return. A change to this
 summary triggers the existing BLE burst and briefly pauses Wi-Fi reception.
 
-To track correlated incidents separately from the score in Home Assistant,
-use this template with the actual BTHome Text entity ID:
-
-```jinja
-{{ states('sensor.wificanary_text').startswith('INC ') }}
-```
+For automations, use **Active incidents** (Count 5) from the
+[diagnostics package](#c6-home-assistant-diagnostics). Trigger when the value
+rises above zero. The Text entity describes only one of the active incidents.
 
 Heartbeats include `incidents_active` and cumulative `incidents_started`.
 The reset button clears pending evidence and active incidents. The cumulative
@@ -383,13 +377,14 @@ The landscape dashboard shows live threat state and score, AP count, current hop
 
 The `waveshare-esp32-c6-lcd-147` environment also enables `-DCANARY_BLE_BEACON` (`canary_ble_beacon.h`), broadcasting non-connectable **BTHome v2** BLE advertisements (`WiFiCanary`, service UUID `0xFCD2`, +9 dBm) while keeping Wi-Fi strictly passive (promiscuous mode pauses briefly for each 3-packet burst):
 - **Heartbeat:** 700 ms total every 30 s
-- **Immediate alert:** 900 ms total on any state, score, reason or incident summary change (Text packet sent first so automations read the updated reason)
+- **Immediate alert:** 900 ms total on any state, score, reason or incident summary change (Text is sent first, but the receiver may miss individual packets)
 - **BTHome v2 sensors (auto-discovered in Home Assistant via Shelly Gen2/3 Bluetooth Proxy or ESPHome BT Proxy):**
   - `0x00` Packet ID
   - `0x09` Count (`uint8`) — Threat Score
   - `0x26` Problem (`binary_sensor`) — `on` (`Problem`) when Caution or Alert
   - `0x28` Safety (`binary_sensor`) — `on` (`Unsafe`) when Alert
-  - `0x3D` Count (`uint16`) — Observed AP count
+  - `0x3D` Count (`uint16`) — AP count, listening time and radio restarts
+  - `0x59` Count (`int8`) — Incident, profile and failure counts plus radio status
   - `0x53` Text (UTF-8, up to 19 chars) — Current status / last detection summary (e.g. `Normal`, `Deauth ALERT`, `OpenClone:<SSID>`, `Pwnagotchi DEAUTH`)
 
 ##### Home Assistant + Shelly Gen2/3 Bluetooth Proxy Integration
@@ -400,32 +395,62 @@ The `waveshare-esp32-c6-lcd-147` environment also enables `-DCANARY_BLE_BEACON` 
    - Enable it on every Shelly Gen2/3 near the Canary; Home Assistant automatically combines all proxies and uses the strongest RSSI.
 2. **Add the BTHome device:** Home Assistant automatically discovers `WiFiCanary` under **Settings → Devices & services → BTHome**.
 3. **Check the entity IDs** in Developer Tools → States. Search for WiFiCanary.
-   The first two Count readings remain score and AP count. The third packet
-   repeats them before the diagnostics so their positions stay consistent.
-   The remaining readings are generic BTHome counts in the following order.
+   Wait for a complete heartbeat before checking the Count entities.
 
-   | Count position | Meaning |
-   | --- | --- |
-   | 3 | Listening time in tenths of a percent (953 = 95.3%) |
-   | 4 | Wi-Fi driver restarts since boot, capped at 65535 |
-   | 5 | Active correlated incidents |
-   | 6 | Baseline APs with learned fingerprints |
-   | 7 | Profiles whose last observation differed from baseline |
-   | 8 | Consecutive unusable scans, capped at three |
-   | 9 | Wi-Fi unavailable flag (1 after three failures, 0 otherwise) |
+##### C6 Home Assistant diagnostics
 
-   For named sensors, copy the [optional YAML package](docs/home-assistant/wifi_canary.yaml)
-   into your [Home Assistant packages directory](https://www.home-assistant.io/docs/configuration/packages/).
-   Replace `wificanary_abcd` with your device prefix, check each Count ID, validate
-   the configuration and restart Home Assistant. The package converts listening
-   time to percent and exposes radio failure as a separate binary problem sensor.
-   The first listening value is zero until a sample spans at least 30 seconds.
-   It measures receiver uptime over the last completed interval, including scan
-   and BLE pauses in elapsed time. It does not measure packet delivery.
-   Advertising is unacknowledged. A missed diagnostics packet can leave values
-   stale until the next reception. A powered-off C6 cannot report a radio fault.
+The C6 broadcasts the diagnostic values without requiring YAML. The optional
+[WiFi Canary package](docs/home-assistant/wifi_canary.yaml) gives them readable
+names and converts the listening percentage and radio flag. The first two
+Count positions are repeated in the diagnostic packet to preserve their order.
 
-4. **Example Home Assistant automation with Pushover** (normal priority for Caution, high priority + siren for Alert; replace `<mac4>` with your board's 4-char suffix):
+| Count | Sensor | Interpretation |
+| --- | --- | --- |
+| 1 | Threat score | Existing score, 0–20 |
+| 2 | AP count | Existing AP table size, including previously seen APs |
+| 3 | Listen time | Divide by 10 for percent. The package converts 953 to 95.3% |
+| 4 | Radio restarts | Wi-Fi driver restarts since boot, capped at 65535 |
+| 5 | Active incidents | Number of baseline APs with correlated evidence |
+| 6 | Profiled APs | Baseline APs with a learned beacon fingerprint |
+| 7 | Changed profiles | Profiles whose last observation differed from baseline |
+| 8 | Consecutive scan failures | Capped at three, cleared by a usable scan |
+| 9 | WiFi unavailable | Binary problem sensor. 1 after three failures, 0 after recovery |
+
+**Install the six sensors and one binary sensor**
+
+1. Copy [wifi_canary.yaml](docs/home-assistant/wifi_canary.yaml) into your
+   [Home Assistant packages directory](https://www.home-assistant.io/docs/configuration/packages/).
+   If you already use packages, keep your current include configuration.
+2. Replace `wificanary_abcd` throughout the file with your device prefix.
+   For example, if Count 3 is `sensor.wificanary_1234_count_3`, use
+   `wificanary_1234`. Verify each source entity against Developer Tools → States.
+   For multiple boards, use a separate file and unique prefix for each.
+3. Validate the configuration and restart Home Assistant. Search for
+   **WiFi Canary** in Developer Tools → States. An unavailable template
+   indicates a missing or nonnumeric source. A radio fault instead turns
+   the **WiFi unavailable** binary sensor on.
+4. To check reception, compare the raw counts with the serial line
+   `[canary] ble health:` at 115200 baud. Fields from `rx10` to `unavailable`
+   follow positions 3–9 in the table.
+
+Listen time starts at zero until a sample spans at least 30 seconds. The
+percentage covers the last completed interval, including scan and BLE pauses.
+It measures time in receive mode across channels, not packet delivery.
+Missed BLE advertisements can leave stale values. A powered-off C6 cannot
+report its own radio fault.
+
+**Verification on firmware `e67fd43`.** All 38 host tests passed. Atom Lite,
+ESP32 DevKit and Waveshare C6 compiled successfully. A PC received C6
+advertisements and decoded them with `bthome-ble` 3.9.2. The decoded values
+matched serial telemetry, including 12 APs, 11 profiles and a 97.7% interval.
+Across 180.037 seconds including a full scan, the receiver was active for
+171.576 seconds (95.30%). Some advertisements were missed. The YAML and
+templates were tested locally. Deployment on a live Home Assistant instance
+remains unverified.
+
+##### Notifications
+
+**Example Home Assistant automation with Pushover** (normal priority for Caution, high priority + siren for Alert; replace `<mac4>` with your board's 4-char suffix):
 
 ```yaml
 alias: "WiFi Canary - Pushover Alert"
