@@ -39,7 +39,9 @@ It **does**:
 | 🟡 Yellow (solid) | Caution — suspicious pattern observed |
 | 🔴 Red (fast pulse) | Alert — higher-confidence threat pattern detected |
 
-Baseline learning takes ~24 seconds (3 scans × 8 s) before leaving the blue startup state.
+The default baseline needs three scans. Allow 8 seconds of listening before each
+scan plus the scan itself. On the tested C6 this took about 37 seconds. Empty
+scans extend startup. See [C6 Wi-Fi recovery](#c6-wi-fi-recovery).
 
 ---
 
@@ -238,6 +240,35 @@ with no visible APs can also trigger recovery. Serial observation events use
 `radio_recovery`. Heartbeats include cumulative `radio_restarts` and consecutive
 `scan_failures` (saturated at three).
 
+**Home Assistant:** Monitor the BTHome Text entity for `WiFi unavailable`.
+Problem and Safety follow the threat state and can both remain off during
+recovery. Replace the example entity ID with the one assigned to your device.
+
+```jinja
+{{ states('sensor.wificanary_text') == 'WiFi unavailable' }}
+```
+
+**Troubleshooting:** Open the serial monitor at 115200 baud. After a successful
+recovery, `scan_failures` returns to zero and `radio_restarts` retains its value
+until reboot. If restarts continue, check that a known 2.4 GHz AP is nearby.
+A quiet location and a receiver fault can produce the same symptoms.
+
+#### C6 hardware test results
+
+Firmware `91e97b5` passed 35 host tests and compiled for Atom Lite, ESP32 DevKit
+and Waveshare C6. Two separate runs on the C6 checked recovery and normal use.
+
+| Run | Observed result |
+| --- | --- |
+| Controlled recovery | A temporary test build treated the first three scans as empty. Learning stayed at 0/3. The Wi-Fi driver restarted once without rebooting the board. A BLE receiver observed `WiFi unavailable`, `Learning 1/3`, then `Normal` after three usable scans with nine APs in the baseline. |
+| Final firmware | The unmodified build learned 10 APs in 37.1 seconds and profiled nine. It avoided a scan at nine of ten scheduled checks. No radio restarts or scan failures occurred. |
+
+The final run recorded 171.561 seconds of listening over 180.017 seconds after
+learning **(95.30%)**, including one full scan. This measures time in receive
+mode across all channels. It does not measure packet delivery or guarantee
+that any particular channel was covered. The controlled test exercised the
+recovery path. The original intermittent fault was not reproduced.
+
 ### C6 AP fingerprints
 
 During learning the first valid beacon profile for a scan-confirmed BSSID becomes
@@ -323,13 +354,13 @@ cross-band security comparisons.
 
 No external components required.
 
-Seven more profiles share the same detection core. See `docs/hardware-matrix.md` for build status and `docs/context/target-devices-and-pins.md` for pins, libraries, and target order. The sibling-repository PlatformIO comparison is in `docs/context/`. These profiles have build verification only. No live hardware result is claimed in this branch.
+Seven more profiles share the same detection core. See `docs/hardware-matrix.md` for build status and `docs/context/target-devices-and-pins.md` for pins, libraries, and target order. The sibling-repository PlatformIO comparison is in `docs/context/`. Hardware results below apply to the Waveshare C6 only. See the matrix for the other profiles.
 
 ### Waveshare ESP32-C6-LCD-1.47 (-H) *(hardware-verified in this fork)*
 
 | Component | Detail |
 |-----------|--------|
-| MCU | ESP32-C6FH4 (RISC-V 160 MHz, 4 MB Flash, 2.4 GHz Wi-Fi 6) |
+| MCU | ESP32-C6 (RISC-V 160 MHz, 2.4 GHz Wi-Fi 6). The tested board reported ESP32-C6FH8 with 8 MB flash. The build uses the 4 MB partition layout. |
 | Display | 1.47" IPS ST7789 (172×320, landscape 320×172 via SPI: `SCK=7`, `MISO=5`, `MOSI=6`, `CS=14`, `DC=15`, `RST=21`, `BL=22` PWM) |
 | LED | Onboard WS2812 RGB LED (`GPIO 8`, `NEO_GRB`) |
 | Button | Onboard `BOOT` button (`GPIO 9`, active-low — AP dump + score reset) |
@@ -343,7 +374,7 @@ The landscape dashboard shows live threat state and score, AP count, current hop
 
 | State | Screen & RGB LED Render | Trigger / Score | Home Assistant (BTHome v2) |
 |-------|-------------------------|-----------------|----------------------------|
-| **LEARNING** (Startup) | ![Learning Screen](docs/images/c6-screen-learning.png) | Baseline learning (~24 s, 3 passive scans). Blue pulsing LED + progress bar. | `Problem: OK`, `Safety: Safe`, `Text: Learning X/3` |
+| **LEARNING** (Startup) | ![Learning Screen](docs/images/c6-screen-learning.png) | Baseline learning (3 usable scans by default, ~37 s in testing). Blue pulsing LED + progress bar. | `Problem: OK`, `Safety: Safe`, `Text: Learning X/3` |
 | **NORMAL** | ![Normal Screen](docs/images/c6-screen-normal.png) | Score `0–2`. Solid green LED; all 9 passive detectors active. | `Problem: OK`, `Safety: Safe`, `Text: Normal` |
 | **CAUTION** | ![Caution Screen](docs/images/c6-screen-caution.png) | Score `3–5` (e.g. open clone, elevated deauth/probe/beacon rate). Solid yellow/amber LED. | `Problem: Problem` (`on`), `Safety: Safe`, `Text: OpenClone:<SSID>` |
 | **ALERT** | ![Alert Screen](docs/images/c6-screen-alert.png) | Score `6+` (e.g. deauth flood, evil twin, Pwnagotchi active, Pineapple OUI). Fast pulsing red LED + `HOLD` countdown. | `Problem: Problem` (`on`), `Safety: Unsafe` (`on`), `Text: Deauth ALERT` |
@@ -518,6 +549,9 @@ Press the button (GPIO 39) to:
 ```
 wifi-canary/
 ├── canary_core.h         # Host-tested detection logic
+├── canary_fingerprint.h  # Beacon profiles and passive coverage
+├── canary_incident.h     # Per-AP event correlation
+├── canary_recovery.h     # Wi-Fi recovery and retry timing
 ├── canary_board.h        # Capability-based board outputs
 ├── canary_config.h       # Fixed configuration contract
 ├── canary_event*.h       # Serial events and flash history
