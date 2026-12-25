@@ -27,6 +27,7 @@
 #include "canary_core.h"
 #if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
 #include "canary_fingerprint.h"
+#include "canary_incident.h"
 #endif
 #include "canary_event.h"
 #include "canary_config.h"
@@ -124,6 +125,7 @@ typedef struct {
     bool          activeScan;
 #if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
     ProfileTracker profile;
+    Incident incident;
 #endif
     unsigned long firstSeen;
     unsigned long lastSeen;
@@ -143,6 +145,9 @@ static int     g_baselineScansDone = 0;
 typedef struct {
     uint8_t src[6];
     uint8_t dst[6];
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+    uint8_t bssid[6];
+#endif
     uint8_t subtype;
     int8_t  rssi;
     uint8_t channel;
@@ -161,6 +166,9 @@ typedef struct {
     unsigned long windowStart;
     int8_t        lastRssi;
     uint8_t       lastChannel;
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+    uint32_t      attributed;
+#endif
     Evidence      burst;
     Evidence      broadcast;
     bool          inUse;
@@ -469,6 +477,9 @@ static void IRAM_ATTR wifiSniffer(void* buf, wifi_promiscuous_pkt_type_t type) {
         DeauthFrame* f = (DeauthFrame*)&g_deauthQ[g_dqHead];
         memcpy((void*)f->src, frame.addr2, 6);
         memcpy((void*)f->dst, frame.addr1, 6);
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+        memcpy((void*)f->bssid, frame.addr3, 6);
+#endif
         f->subtype = subtype;
         f->rssi    = rssi;
         f->channel = (uint8_t)pkt->rx_ctrl.channel;
@@ -531,6 +542,36 @@ static void channelHop() {
 // DEAUTH ANALYSIS
 // ============================================================
 
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+static KnownAP* findByBSSID(const uint8_t* bssid);
+static unsigned g_activeIncidents = 0;
+static uint32_t g_incidentStarts = 0;
+
+static void evaluateIncidents() {
+    const uint32_t now = millis();
+    g_activeIncidents = 0;
+    for (int i = 0; i < g_apCount; ++i) {
+        auto& ap = g_aps[i];
+        if (!ap.inBaseline || (!ap.incident.present && !ap.incident.reported)) continue;
+        const auto step = ap.incident.evaluate(now, SCORE_DECAY_INTERVAL_MS);
+        const uint8_t mask = ap.incident.reported;
+        if (mask) ++g_activeIncidents;
+        if (step == IncidentStep::None) continue;
+        if (step == IncidentStep::Start) ++g_incidentStarts;
+        char reason[72];
+        snprintf(reason, sizeof(reason), "AP #%d %s%s%s%s%s%s", i,
+                 step == IncidentStep::Start ? "start" :
+                 step == IncidentStep::Update ? "update" : "end",
+                 mask & Incident::signalMask(BURST) ? " burst" : "",
+                 mask & Incident::signalMask(SECURITY_IE) ? " profile" : "",
+                 mask & Incident::signalMask(DOWNGRADE) ? " downgrade" : "",
+                 mask & Incident::signalMask(OPEN_AP) ? " open" : "",
+                 mask & Incident::signalMask(CLONE) ? " clone" : "");
+        emitEvent("incident", "ap_correlation", 0, reason);
+    }
+}
+#endif
+
 static void drainDeauthQueue() {
     while (true) {
         portENTER_CRITICAL(&g_dqMux);
@@ -568,11 +609,25 @@ static void drainDeauthQueue() {
         if (!slot) continue;
 
         if (now - slot->windowStart > DEAUTH_WINDOW_MS) {
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+            slot->attributed = 0;
+#endif
             slot->burst = {};
             slot->broadcast = {};
             slot->count = slot->broadcastCount = 0;
             slot->windowStart = now;
         }
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+        if (g_baselineLearned && detectorEnabled(g_config, "deauth_burst")) {
+            KnownAP* ap = findByBSSID(frame.src);
+            if (ap && ap->inBaseline &&
+                attributableBurst(frame.src, frame.bssid, frame.channel, ap->channel) &&
+                ++slot->attributed == kDeauthCautionThreshold) {
+                ap->incident.note(BURST, now);
+                g_coverage.verify = true;
+            }
+        }
+#endif
         slot->count++;
         slot->lastRssi = frame.rssi;
         slot->lastChannel = frame.channel;
@@ -789,6 +844,12 @@ static void drainBeacons() {
                         ap->lastSeen = millis();
                         if (ap->inBaseline) {
                             g_coverage.heard = true;
+                            if (ap->profile.learned) {
+                                const uint8_t diff = ap->profile.reference.differences(profile);
+                                if (diff & (PROFILE_SECURITY | PROFILE_CAPS))
+                                    ap->incident.note(SECURITY_IE, millis());
+                                else ap->incident.clear(SECURITY_IE);
+                            }
                             if ((!ap->profile.learned && ap->auth != AUTH_UNKNOWN) &&
                                 protectedAuth(ap->auth) != bool(profile.capabilities & 0x10))
                                 g_coverage.verify = true;
@@ -914,6 +975,9 @@ static void updateSpamTracker(int scanCount) {
 }
 
 static void analyzeScanThreats(int scanCount) {
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+    for (int j = 0; j < g_apCount; ++j) g_aps[j].incident.beginScan();
+#endif
     for (int i = 0; i < scanCount; i++) {
         String ssidStr = WiFi.SSID(i);
         const char*  ssid  = ssidStr.c_str();
@@ -969,6 +1033,17 @@ static void analyzeScanThreats(int scanCount) {
 
         // ── Open clone of known encrypted SSID ───────────────
         if (threat.openClonePoints > 0) {
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+            if (detectorEnabled(g_config, "open_clone")) {
+                if (baseAP == thisEntry) baseAP->incident.note(OPEN_AP, millis());
+                else if (bssidIsNew) {
+                    int matches = 0;
+                    for (int k = 0; k < g_apCount; ++k)
+                        if (g_aps[k].inBaseline && sameSsid(g_aps[k].ssid, ssid)) ++matches;
+                    if (matches == 1) baseAP->incident.note(CLONE, millis());
+                }
+            }
+#endif
             char reason[72];
             snprintf(reason, sizeof(reason),
                      "open clone of encrypted SSID '%.28s'", ssid);
@@ -982,6 +1057,10 @@ static void analyzeScanThreats(int scanCount) {
 
         // ── Security downgrade ────────────────────────────────
         if (threat.downgradePoints > 0) {
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+            if (baseAP == thisEntry && detectorEnabled(g_config, "security_downgrade"))
+                baseAP->incident.note(DOWNGRADE, millis());
+#endif
             char reason[72];
             snprintf(reason, sizeof(reason),
                      "security downgrade '%.24s': %s→%s",
@@ -1208,6 +1287,8 @@ static void printHeartbeat() {
     Serial.printf("[canary] listen_ms=%lu hop_errors=%lu plan_slots=%u\n",
                   (unsigned long)listenClock(), (unsigned long)g_hopErrors, (unsigned)g_plan.count);
 #if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+    Serial.printf("[canary] incidents_active=%u incidents_started=%lu\n",
+                  g_activeIncidents, (unsigned long)g_incidentStarts);
     unsigned recent = 0;
     const unsigned long stamp = millis();
     for (int i = 0; i < g_apCount; ++i)
@@ -1250,6 +1331,10 @@ static void handleButton() {
         }
         const int clearedScore = g_score;
         g_score = 0;
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+        for (auto& ap : g_aps) ap.incident = {};
+        g_activeIncidents = 0;
+#endif
         for (auto& e : g_scanEvidence) e = {};
         g_pwnaEvidence = {};
         g_pwnaDetected = false;
@@ -1391,6 +1476,9 @@ void loop() {
         analyzeDeauthSources();
         analyzeProbeFlood();
         analyzePwnagotchi();
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+        evaluateIncidents();
+#endif
     }
 
     scoreDecay();

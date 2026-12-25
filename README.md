@@ -250,6 +250,29 @@ BLE and the persistent detection log unchanged. Serial heartbeats show
 `profiles`, `changed` (last observed differing profiles), `samples`, `changes`,
 `fp_drops`, `fp_oversize` and `fp_invalid`.
 
+### C6 event correlation
+
+Each baseline AP has a separate 60-second evidence window in RAM. The C6 emits
+one serial JSON `incident` when a combination first matches, an update when
+the contributing signals change and an end when the combination no longer holds.
+
+- A deauth/disassociation burst must meet the existing caution threshold with
+  both transmitter and BSSID equal to the baseline AP on its learned channel.
+  It requests a passive scan at the next check. It can corroborate a security
+  profile change, an open or weaker mode on that AP, or an open clone on a
+  new BSSID when exactly one baseline AP has that SSID.
+- A security profile change can also corroborate a scan showing the same BSSID
+  and exact SSID with open or downgraded security. Rate and timing changes alone
+  do not qualify. Scan results replace prior scan evidence. A matching security
+  profile clears the beacon evidence.
+- Incident reports use a boot-local AP index. They add no points and leave LED
+  and BLE behavior unchanged. Coincidence is possible after legitimate network
+  changes. Spoofed headers cannot establish who transmitted the frames.
+
+Heartbeats include `incidents_active` and cumulative `incidents_started`.
+The reset button clears pending evidence and active incidents. The cumulative
+counter lasts until reboot.
+
 **Backlog — LilyGO T-Dongle C5.** Keep the experimental target on 2.4 GHz until
 hardware is available to validate passive band switching, per-band coverage and
 cross-band security comparisons.

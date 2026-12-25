@@ -11,7 +11,7 @@ Schema 1 fields are:
 | `firmware` | Firmware release identifier |
 | `board` | PlatformIO hardware profile identifier |
 | `uptime_ms` | Device uptime at event emission |
-| `event` | `boot`, `detection`, `observation`, `state`, `status`, `decay`, or `reset` |
+| `event` | `boot`, `detection`, `observation`, `incident`, `state`, `status`, `decay`, or `reset` |
 | `detector` | Stable detector identifier, including `ap_fingerprint` for C6 observations, or null when inapplicable |
 | `score_delta` | Signed score change caused by this event |
 | `score` | Total score after the event |
@@ -32,3 +32,9 @@ Health includes `baseline_done`, `baseline_target`, and `baseline_learned`. The 
 Adding an optional field does not require a schema increase. Renaming, removing, retyping, or changing the meaning of an existing field requires a schema increase and parser compatibility work. A consumer must reject newer schemas with a visible error instead of dropping records.
 
 `tools/canary_events.py` is the reference host parser. `test/fixtures/events.jsonl` holds compatibility fixtures used in CI.
+
+C6 correlation uses event `incident`, detector `ap_correlation` and zero score
+delta. The reason is `AP #<index> <start|update|end> [signals]`. Signals are
+`burst`, `profile`, `downgrade`, `open` and `clone`. The index matches fingerprint
+observations within one boot. SSID, BSSID, channel and RSSI are null. These
+events are live serial reports only. A reset or boot clears all open incidents.
