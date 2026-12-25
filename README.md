@@ -381,9 +381,9 @@ The landscape dashboard shows live threat state and score, AP count, current hop
 
 #### BLE BTHome v2 Beacon (Home Assistant / Shelly Bluetooth Proxy)
 
-The `waveshare-esp32-c6-lcd-147` environment also enables `-DCANARY_BLE_BEACON` (`canary_ble_beacon.h`), broadcasting non-connectable **BTHome v2** BLE advertisements (`WiFiCanary`, service UUID `0xFCD2`, +9 dBm) while keeping Wi-Fi strictly passive (promiscuous mode pauses briefly for each 2-packet burst):
-- **Heartbeat:** 2 × 350 ms packets every 30 s
-- **Immediate alert:** 2 × 450 ms packets on any state, score, reason or incident summary change (Text packet sent first so automations read the updated reason)
+The `waveshare-esp32-c6-lcd-147` environment also enables `-DCANARY_BLE_BEACON` (`canary_ble_beacon.h`), broadcasting non-connectable **BTHome v2** BLE advertisements (`WiFiCanary`, service UUID `0xFCD2`, +9 dBm) while keeping Wi-Fi strictly passive (promiscuous mode pauses briefly for each 3-packet burst):
+- **Heartbeat:** 700 ms total every 30 s
+- **Immediate alert:** 900 ms total on any state, score, reason or incident summary change (Text packet sent first so automations read the updated reason)
 - **BTHome v2 sensors (auto-discovered in Home Assistant via Shelly Gen2/3 Bluetooth Proxy or ESPHome BT Proxy):**
   - `0x00` Packet ID
   - `0x09` Count (`uint8`) — Threat Score
@@ -399,7 +399,32 @@ The `waveshare-esp32-c6-lcd-147` environment also enables `-DCANARY_BLE_BEACON` 
    - In Home Assistant: **Settings → Devices & services → Shelly → Configure** → set **Bluetooth scanner** to **Passive** (this installs and starts the `aioshelly_ble_integration` script on the Shelly — keep it **Running** with **Run on startup** enabled).
    - Enable it on every Shelly Gen2/3 near the Canary; Home Assistant automatically combines all proxies and uses the strongest RSSI.
 2. **Add the BTHome device:** Home Assistant automatically discovers `WiFiCanary` under **Settings → Devices & services → BTHome**.
-3. **Entity naming note (`<mac4>` suffix):** Home Assistant's BTHome integration automatically appends the **last 4 hex characters of the board's BLE MAC address** to the entity IDs (for example `sensor.wificanary_<mac4>_text`, `binary_sensor.wificanary_<mac4>_problem`, `binary_sensor.wificanary_<mac4>_safety`, `sensor.wificanary_<mac4>_count`, `sensor.wificanary_<mac4>_count_2`). Check your exact IDs under **Developer tools → States** (filter `wificanary`).
+3. **Check the entity IDs** in Developer Tools → States. Search for WiFiCanary.
+   The first two Count readings remain score and AP count. The third packet
+   repeats them before the diagnostics so their positions stay consistent.
+   The remaining readings are generic BTHome counts in the following order.
+
+   | Count position | Meaning |
+   | --- | --- |
+   | 3 | Listening time in tenths of a percent (953 = 95.3%) |
+   | 4 | Wi-Fi driver restarts since boot, capped at 65535 |
+   | 5 | Active correlated incidents |
+   | 6 | Baseline APs with learned fingerprints |
+   | 7 | Profiles whose last observation differed from baseline |
+   | 8 | Consecutive unusable scans, capped at three |
+   | 9 | Wi-Fi unavailable flag (1 after three failures, 0 otherwise) |
+
+   For named sensors, copy the [optional YAML package](docs/home-assistant/wifi_canary.yaml)
+   into your [Home Assistant packages directory](https://www.home-assistant.io/docs/configuration/packages/).
+   Replace `wificanary_abcd` with your device prefix, check each Count ID, validate
+   the configuration and restart Home Assistant. The package converts listening
+   time to percent and exposes radio failure as a separate binary problem sensor.
+   The first listening value is zero until a sample spans at least 30 seconds.
+   It measures receiver uptime over the last completed interval, including scan
+   and BLE pauses in elapsed time. It does not measure packet delivery.
+   Advertising is unacknowledged. A missed diagnostics packet can leave values
+   stale until the next reception. A powered-off C6 cannot report a radio fault.
+
 4. **Example Home Assistant automation with Pushover** (normal priority for Caution, high priority + siren for Alert; replace `<mac4>` with your board's 4-char suffix):
 
 ```yaml

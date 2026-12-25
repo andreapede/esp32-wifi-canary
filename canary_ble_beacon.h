@@ -6,6 +6,7 @@
 #include <string.h>
 
 #include "canary_core.h"
+#include "canary_ble_health.h"
 #include "canary_event.h"
 
 #if defined(CANARY_BLE_BEACON)
@@ -18,8 +19,8 @@ namespace canary {
 
 constexpr const char* kBleBeaconName = "WiFiCanary";
 constexpr uint16_t kBthomeServiceUuid = 0xFCD2;
-constexpr uint16_t kBleDefaultBurstMs = 350;  // per packet (2 packets = 700 ms)
-constexpr uint16_t kBleAlertBurstMs = 450;    // per packet (2 packets = 900 ms)
+constexpr uint16_t kBleDefaultBurstMs = 350;  // half of 700 ms total
+constexpr uint16_t kBleAlertBurstMs = 450;    // half of 900 ms total
 constexpr size_t kBleMaxTextLen = 19;         // 31 - 3(flags) - 4(svc hdr) - 1(0x40) - 2(pktId) - 2(0x53+len)
 
 static bool g_bleReady = false;
@@ -102,7 +103,7 @@ inline void bleBeaconBegin() {
 
 inline void bleBeaconBroadcast(CanaryState state, int score, int apCount,
                                const char* reason, const char* ssid,
-                               uint8_t baseDone, uint8_t baseTarget,
+                               uint8_t baseDone, uint8_t baseTarget, const BleHealth& health,
                                uint16_t burstMs = kBleDefaultBurstMs, const char* incident = nullptr) {
     if (!g_bleReady) return;
 
@@ -124,7 +125,8 @@ inline void bleBeaconBroadcast(CanaryState state, int score, int apCount,
     NimBLEAdvertisementData textAdv;
     textAdv.setFlags(BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP);
     textAdv.setServiceData(NimBLEUUID(kBthomeServiceUuid), textPayload, 5 + textLen);
-    const bool textOk = bleAdvertisePacket(textAdv, burstMs);
+    const uint16_t slot = 2 * burstMs / 3;
+    const bool textOk = bleAdvertisePacket(textAdv, slot);
 
     // Packet 2: Name + numeric/binary BTHome v2 sensors (31 bytes exact).
     const uint8_t sensorPktId = ++g_blePacketId;
@@ -149,11 +151,18 @@ inline void bleBeaconBroadcast(CanaryState state, int score, int apCount,
     sensorAdv.setFlags(BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP);
     sensorAdv.setName(kBleBeaconName, true);
     sensorAdv.setServiceData(NimBLEUUID(kBthomeServiceUuid), sensorPayload, sizeof(sensorPayload));
-    const bool sensorOk = bleAdvertisePacket(sensorAdv, burstMs);
+    const bool sensorOk = bleAdvertisePacket(sensorAdv, slot);
 
-    if (textOk && sensorOk) {
-        Serial.printf("[canary] ble beacon: seq=%u/%u state=%s score=%u aps=%u text=\"%s\"\n",
-                      textPktId, sensorPktId, stateName(state), clampedScore, clampedAps, textBuf);
+    uint8_t payload[24];
+    encodeHealth(payload, ++g_blePacketId, clampedScore, clampedAps, health);
+    NimBLEAdvertisementData diag;
+    diag.setFlags(BLE_HS_ADV_F_DISC_GEN | BLE_HS_ADV_F_BREDR_UNSUP);
+    diag.setServiceData(NimBLEUUID(kBthomeServiceUuid), payload, sizeof(payload));
+    const bool healthOk = bleAdvertisePacket(diag, 2 * (burstMs - slot));
+
+    if (textOk && sensorOk && healthOk) {
+        Serial.printf("[canary] ble beacon: seq=%u/%u/%u state=%s score=%u aps=%u text=\"%s\"\n",
+                      textPktId, sensorPktId, g_blePacketId, stateName(state), clampedScore, clampedAps, textBuf);
     } else {
         Serial.println("[canary] ble beacon: adv start failed");
     }
@@ -163,7 +172,7 @@ inline void bleBeaconBroadcast(CanaryState state, int score, int apCount,
 
 inline void bleBeaconBegin() {}
 inline void bleBeaconBroadcast(CanaryState, int, int, const char*, const char*,
-                               uint8_t, uint8_t, uint16_t = 0, const char* = nullptr) {}
+                               uint8_t, uint8_t, const BleHealth&, uint16_t = 0, const char* = nullptr) {}
 
 #endif
 

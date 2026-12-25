@@ -1309,9 +1309,24 @@ static const char* bleOverride() {
 static void sendBleBeaconBurst(uint16_t burstMs = kBleDefaultBurstMs) {
     const bool wasPromisc = g_promisc;
     if (wasPromisc) promiscStop();
+    static ListenMeter meter = {};
+    static_assert(MAX_APS <= 127, "BLE diagnostic counts must fit int8");
+    BleHealth health = {};
+    health.listenTenths = meter.sample(millis(), listenClock());
+    health.restarts = g_recovery.attempts > 65535 ? 65535 : g_recovery.attempts;
+    health.incidents = g_activeIncidents;
+    health.failures = g_recovery.failures;
+    health.unavailable = g_recovery.unavailable();
+    for (int i = 0; i < g_apCount; ++i) {
+        if (g_aps[i].profile.learned) ++health.profiles;
+        if (g_aps[i].profile.reported) ++health.changed;
+    }
+    Serial.printf("[canary] ble health: rx10=%u restarts=%u active=%u profiles=%u changed=%u failures=%u unavailable=%u\n",
+                  health.listenTenths, health.restarts, health.incidents, health.profiles,
+                  health.changed, health.failures, health.unavailable);
     bleBeaconBroadcast(g_state, g_score, g_apCount, g_scoreReason, g_lastSsid,
                        static_cast<uint8_t>(g_baselineScansDone),
-                       g_config.baselineScans, burstMs, bleOverride());
+                       g_config.baselineScans, health, burstMs, bleOverride());
     snprintf(g_lastIncidentText, sizeof(g_lastIncidentText), "%s", bleOverride());
     g_lastBleBeacon = millis();
     g_lastBleScore = g_score;

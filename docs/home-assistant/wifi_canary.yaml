@@ -1,0 +1,36 @@
+# Home Assistant package for one C6. Replace wificanary_abcd with the
+# actual BTHome prefix and verify each Count entity in Developer Tools.
+template:
+  - sensor:
+      - name: "WiFi Canary Listen time"
+        unique_id: wificanary_abcd_listen_time
+        unit_of_measurement: "%"
+        state_class: measurement
+        availability: "{{ is_number(states('sensor.wificanary_abcd_count_3')) }}"
+        state: "{{ (states('sensor.wificanary_abcd_count_3') | int(0)) / 10 }}"
+      - name: "WiFi Canary Radio restarts"
+        unique_id: wificanary_abcd_radio_restarts
+        availability: "{{ is_number(states('sensor.wificanary_abcd_count_4')) }}"
+        state: "{{ states('sensor.wificanary_abcd_count_4') | int(0) }}"
+      - name: "WiFi Canary Active incidents"
+        unique_id: wificanary_abcd_active_incidents
+        availability: "{{ is_number(states('sensor.wificanary_abcd_count_5')) }}"
+        state: "{{ states('sensor.wificanary_abcd_count_5') | int(0) }}"
+      - name: "WiFi Canary Profiled APs"
+        unique_id: wificanary_abcd_profiled_aps
+        availability: "{{ is_number(states('sensor.wificanary_abcd_count_6')) }}"
+        state: "{{ states('sensor.wificanary_abcd_count_6') | int(0) }}"
+      - name: "WiFi Canary Changed profiles"
+        unique_id: wificanary_abcd_changed_profiles
+        availability: "{{ is_number(states('sensor.wificanary_abcd_count_7')) }}"
+        state: "{{ states('sensor.wificanary_abcd_count_7') | int(0) }}"
+      - name: "WiFi Canary Consecutive scan failures"
+        unique_id: wificanary_abcd_consecutive_scan_failures
+        availability: "{{ is_number(states('sensor.wificanary_abcd_count_8')) }}"
+        state: "{{ states('sensor.wificanary_abcd_count_8') | int(0) }}"
+    binary_sensor:
+      - name: "WiFi Canary WiFi unavailable"
+        unique_id: wificanary_abcd_wifi_unavailable
+        device_class: problem
+        availability: "{{ is_number(states('sensor.wificanary_abcd_count_9')) }}"
+        state: "{{ (states('sensor.wificanary_abcd_count_9') | int(0)) == 1 }}"
