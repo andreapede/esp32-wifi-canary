@@ -25,6 +25,9 @@
 #include <WiFi.h>
 #include "esp_wifi.h"
 #include "canary_core.h"
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+#include "canary_fingerprint.h"
+#endif
 #include "canary_event.h"
 #include "canary_config.h"
 #include "canary_storage.h"
@@ -119,6 +122,9 @@ typedef struct {
     AuthStrength  auth;
     bool          inBaseline;
     bool          activeScan;
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+    ProfileTracker profile;
+#endif
     unsigned long firstSeen;
     unsigned long lastSeen;
 } KnownAP;
@@ -333,6 +339,65 @@ static bool          g_promisc    = false;
 static size_t        g_hopIdx     = 0;
 static unsigned long g_lastHop    = 0;
 
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+// One Wi-Fi task produces, one loop consumes. Do not release a slot until
+// parsing finishes. A full ring drops only the fingerprint sample.
+struct BeaconSample {
+    uint8_t bytes[768];
+    uint16_t length;
+    uint8_t channel;
+    int8_t rssi;
+};
+static constexpr size_t kBeaconSlots = 8;
+static BeaconSample g_beacons[kBeaconSlots];
+static size_t g_beaconHead = 0, g_beaconTail = 0;
+static uint32_t g_beaconDrops = 0, g_beaconOversize = 0, g_beaconInvalid = 0;
+static uint32_t g_profileSamples = 0, g_profileChanges = 0;
+static portMUX_TYPE g_beaconMux = portMUX_INITIALIZER_UNLOCKED;
+static unsigned g_scanPhase = 0;
+
+// Beacons can precede their first scan result, especially with a one-scan
+// baseline. Only promote a cached profile when the scan confirms its BSSID.
+struct PendingProfile {
+    uint8_t bssid[6];
+    BeaconProfile profile;
+};
+static PendingProfile g_pending[MAX_APS];
+static size_t g_pendingCount = 0;
+
+static void rememberPending(const uint8_t* bssid, const BeaconProfile& profile) {
+    for (size_t i = 0; i < g_pendingCount; ++i)
+        if (bytesEqual(g_pending[i].bssid, bssid, 6)) return;
+    if (g_pendingCount >= MAX_APS) return;
+    auto& entry = g_pending[g_pendingCount++];
+    memcpy(entry.bssid, bssid, 6);
+    entry.profile = profile;
+}
+
+static void IRAM_ATTR queueBeacon(const wifi_promiscuous_pkt_t* pkt) {
+    const size_t len = pkt->rx_ctrl.sig_len;
+    if (len < 40) return;
+    portENTER_CRITICAL_ISR(&g_beaconMux);
+    const size_t head = g_beaconHead;
+    const size_t next = (head + 1) % kBeaconSlots;
+    if (len - 4 > sizeof(g_beacons[0].bytes) || next == g_beaconTail) {
+        if (len - 4 > sizeof(g_beacons[0].bytes)) ++g_beaconOversize;
+        else ++g_beaconDrops;
+        portEXIT_CRITICAL_ISR(&g_beaconMux);
+        return;
+    }
+    portEXIT_CRITICAL_ISR(&g_beaconMux);
+    auto& sample = g_beacons[head];
+    sample.length = len - 4; // RX length includes FCS
+    sample.channel = pkt->rx_ctrl.channel;
+    sample.rssi = pkt->rx_ctrl.rssi;
+    memcpy(sample.bytes, pkt->payload, sample.length);
+    portENTER_CRITICAL_ISR(&g_beaconMux);
+    g_beaconHead = next;
+    portEXIT_CRITICAL_ISR(&g_beaconMux);
+}
+#endif
+
 // Promiscuous callback — IRAM, no Serial, no malloc, no blocking.
 // Handles four management frame subtypes:
 //   4  = probe request  → probe flood counter
@@ -366,6 +431,9 @@ static void IRAM_ATTR wifiSniffer(void* buf, wifi_promiscuous_pkt_type_t type) {
     // ── Pwnagotchi beacon detector (subtype 8) ────────────────
     // Pwnagotchi beacons from de:ad:be:ef:de:ad; SSID = JSON payload
     if (subtype == 8) {
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+        if (bytesEqual(frame.addr2, frame.addr3, 6)) queueBeacon(pkt);
+#endif
         if (bytesEqual(frame.addr2, PWNA_MAC, 6)) {
             uint8_t ssid[PWNA_SSID_SNAP];
             size_t ssidLength = 0;
@@ -692,6 +760,42 @@ static KnownAP* findByBSSID(const uint8_t* bssid) {
     return nullptr;
 }
 
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+static void drainBeacons() {
+    for (size_t i = 0; i < kBeaconSlots; ++i) {
+        portENTER_CRITICAL(&g_beaconMux);
+        const size_t tail = g_beaconTail;
+        const bool empty = tail == g_beaconHead;
+        portEXIT_CRITICAL(&g_beaconMux);
+        if (empty) break;
+        const auto& sample = g_beacons[tail];
+        KnownAP* ap = findByBSSID(sample.bytes + 16);
+        if (!g_baselineLearned || (ap && ap->inBaseline && ap->profile.learned)) {
+            BeaconProfile profile = {};
+            if (!parseBeaconProfile(sample.bytes, sample.length, profile)) {
+                ++g_beaconInvalid;
+            } else {
+                ++g_profileSamples;
+                if (!ap) {
+                    rememberPending(sample.bytes + 16, profile);
+                } else if (ap->profile.observe(profile, !g_baselineLearned)) {
+                    const unsigned mask = ap->profile.reported;
+                    if (mask) ++g_profileChanges;
+                    char reason[72];
+                    snprintf(reason, sizeof(reason), "AP profile #%u diff=%u",
+                             static_cast<unsigned>(ap - g_aps), mask);
+                    emitEvent("observation", "ap_fingerprint", 0, reason,
+                              nullptr, nullptr, sample.channel, sample.rssi);
+                }
+            }
+        }
+        portENTER_CRITICAL(&g_beaconMux);
+        g_beaconTail = (tail + 1) % kBeaconSlots;
+        portEXIT_CRITICAL(&g_beaconMux);
+    }
+}
+#endif
+
 static KnownAP* upsertAP(const char* ssid, const uint8_t* bssid,
                           int8_t rssi, uint8_t ch, AuthStrength auth) {
     unsigned long now = millis();
@@ -776,7 +880,7 @@ static void updateSpamTracker(int scanCount) {
 // SCAN-BASED THREAT ANALYSIS
 // ============================================================
 
-static void analyzeScanThreats(int scanCount) {
+static void analyzeScanThreats(int scanCount, bool fullScan) {
     for (int i = 0; i < scanCount; i++) {
         String ssidStr = WiFi.SSID(i);
         const char*  ssid  = ssidStr.c_str();
@@ -871,6 +975,7 @@ static void analyzeScanThreats(int scanCount) {
         }
     }
 
+    if (!fullScan) return;
     // ── Original encrypted AP absent + open clone present ────
     for (int j = 0; j < g_apCount; j++) {
         if (!g_aps[j].inBaseline)       continue;
@@ -932,7 +1037,11 @@ static void performScan(bool isBaseline) {
                   isBaseline ? "baseline" : "normal", g_apCount, g_score);
     markAllInactive();
 
-    int n = WiFi.scanNetworks(false, true, true, 300);
+    unsigned dwell = 300;
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+    dwell = c6ScanDwell(isBaseline, g_scanPhase);
+#endif
+    int n = WiFi.scanNetworks(false, true, true, dwell);
     g_lastScan = millis();
     g_scanDurationMs = g_lastScan - scanStarted;
     g_captureGapMs += g_scanDurationMs;
@@ -942,6 +1051,11 @@ static void performScan(bool isBaseline) {
         promiscStart();
         return;
     }
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+    // Resume RX before scan result processing and serial output.
+    promiscStart();
+    if (!isBaseline) g_scanPhase = (g_scanPhase + 1) % 3;
+#endif
     Serial.printf("[canary] scan found %d APs\n", n);
 
     for (int i = 0; i < n; i++) {
@@ -954,6 +1068,13 @@ static void performScan(bool isBaseline) {
     }
 
     if (isBaseline) {
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+        for (size_t i = 0; i < g_pendingCount; ++i) {
+            KnownAP* ap = findByBSSID(g_pending[i].bssid);
+            if (ap) ap->profile.observe(g_pending[i].profile, true);
+        }
+        g_pendingCount = 0;
+#endif
         g_baselineScansDone++;
         if (g_baselineScansDone >= g_config.baselineScans) {
             g_baselineLearned = true;
@@ -971,8 +1092,17 @@ static void performScan(bool isBaseline) {
         }
     } else {
         updateSpamTracker(n);
-        analyzeScanThreats(n);
-        for (auto& e : g_scanEvidence) e.finishScan();
+        const bool fullScan = dwell == 300;
+        analyzeScanThreats(n, fullScan);
+        for (size_t i = 0; i < 9; ++i) {
+            // A short scan can miss a beacon. Only a full scan can
+            // rearm AP findings. The SSID flood has its own time window.
+            if (!fullScan && i != detectorBit("beacon_flood")) {
+                g_scanEvidence[i].seen = false;
+                continue;
+            }
+            g_scanEvidence[i].finishScan();
+        }
     }
 
     if (isBaseline) emitEvent("baseline", nullptr, 0, "baseline scan complete");
@@ -1047,6 +1177,20 @@ static void printHeartbeat() {
                   g_pwnaDetected ? (g_pwnaDeauth ? "ACTIVE" : "passive") : "none");
     Serial.printf("[canary] listen_ms=%lu hop_errors=%lu plan_slots=%u\n",
                   (unsigned long)listenClock(), (unsigned long)g_hopErrors, (unsigned)g_plan.count);
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+    unsigned learned = 0, changed = 0;
+    for (int i = 0; i < g_apCount; ++i) {
+        if (g_aps[i].profile.learned) ++learned;
+        if (g_aps[i].profile.reported) ++changed;
+    }
+    portENTER_CRITICAL(&g_beaconMux);
+    const uint32_t drops = g_beaconDrops, oversize = g_beaconOversize;
+    portEXIT_CRITICAL(&g_beaconMux);
+    Serial.printf("[canary] profiles=%u changed=%u samples=%lu changes=%lu "
+                  "fp_drops=%lu fp_oversize=%lu fp_invalid=%lu\n",
+                  learned, changed, (unsigned long)g_profileSamples, (unsigned long)g_profileChanges,
+                  (unsigned long)drops, (unsigned long)oversize, (unsigned long)g_beaconInvalid);
+#endif
     emitEvent("status", nullptr, 0, g_scoreReason);
 }
 
@@ -1174,6 +1318,9 @@ void setup() {
     emitEvent("boot", nullptr, 0, "starting baseline learning");
 #if defined(CANARY_BLE_BEACON)
     sendBleBeaconBurst();
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+    promiscStart();
+#endif
 #endif
 }
 
@@ -1199,6 +1346,9 @@ void loop() {
     channelHop();
     drainDeauthQueue();
     drainPwnaQueue();
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+    drainBeacons();
+#endif
 
     if (g_baselineLearned) {
         analyzeDeauthSources();

@@ -11,8 +11,8 @@ Schema 1 fields are:
 | `firmware` | Firmware release identifier |
 | `board` | PlatformIO hardware profile identifier |
 | `uptime_ms` | Device uptime at event emission |
-| `event` | `boot`, `detection`, `state`, `status`, `decay`, or `reset` |
-| `detector` | Stable detector identifier, or null for non-detection events |
+| `event` | `boot`, `detection`, `observation`, `state`, `status`, `decay`, or `reset` |
+| `detector` | Stable detector identifier, including `ap_fingerprint` for C6 observations, or null when inapplicable |
 | `score_delta` | Signed score change caused by this event |
 | `score` | Total score after the event |
 | `state` | `startup`, `normal`, `caution`, or `alert` |

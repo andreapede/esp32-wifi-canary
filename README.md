@@ -183,7 +183,7 @@ Point values assume standard sensitivity. A deauth source scores once per five-s
 window, plus any increase in severity. Broadcast evidence counts separately.
 Pwnagotchi evidence expires after 60 seconds without a valid observation.
 Each scan detector contributes its highest value across all APs during consecutive
-positive scans. A successful scan without that finding rearms the detector.
+positive scans. A successful full scan without that AP finding rearms the detector.
 This limits repeated alerts in dense networks but can combine distinct incidents.
 The score decays by one per quiet minute down to the sum of remaining scan and
 Pwnagotchi peaks. The button clears these peaks.
@@ -204,6 +204,42 @@ fallback is 1/6/11. Other profiles retain 1/6/11. Scans and BLE pauses preserve
 the schedule position. Wider coverage increases revisit times and can miss short
 bursts. Serial heartbeats include cumulative capture time (`listen_ms`), channel
 selection failures (`hop_errors`) and schedule length (`plan_slots`).
+
+The C6 starts capture before the first baseline scan and resumes it before
+processing scan results. Baseline scans spend 300 ms per channel. After learning,
+the passive scan sequence is 180, 180, 300 ms per channel, still with 20 seconds
+between scan completion and the next start. Short scans can miss weak APs or
+long beacon intervals. Only full scans award missing-original points or rearm
+AP findings. This can delay missing-original alerts by two scans. The SSID flood
+window is independent. Measure steady-state coverage over several cycles as
+the change in `listen_ms` divided by the change in `uptime_ms`. BLE still pauses RX.
+
+### C6 AP fingerprints
+
+During learning the first valid beacon profile for a scan-confirmed BSSID becomes
+its reference in RAM. APs without a learning sample remain unprofiled until restart.
+The Wi-Fi callback queues up to seven beacons of at most 768 bytes excluding FCS.
+The main loop compares stable fields and ignores timestamps, traffic indications,
+sequence numbers, RSSI and channel changes. No raw beacon is written to flash.
+
+A changed set of fields emits a serial JSON `observation` with detector
+`ap_fingerprint` and zero score delta. The reason identifies a boot-local AP
+index and a bit mask. Add the values for simultaneous differences.
+
+| Bit value | Field |
+| --- | --- |
+| 1 | Beacon interval |
+| 2 | ESS, IBSS and privacy flags |
+| 4 | Supported and extended rates |
+| 8 | RSN suites, PMF flags or legacy WPA element |
+| 16 | HT, VHT or HE capabilities |
+
+A zero mask indicates recovery. Repeated identical masks are suppressed.
+Configuration changes and reordered suites can trigger observations. Matching
+profiles cannot authenticate an AP. This diagnostic leaves thresholds, LED,
+BLE and the persistent detection log unchanged. Serial heartbeats show
+`profiles`, `changed` (last observed differing profiles), `samples`, `changes`,
+`fp_drops`, `fp_oversize` and `fp_invalid`.
 
 **Backlog — LilyGO T-Dongle C5.** Keep the experimental target on 2.4 GHz until
 hardware is available to validate passive band switching, per-band coverage and
@@ -409,7 +445,7 @@ Press the button (GPIO 39) to:
   the device.
 - **2.4 GHz only.** 5 GHz and 6 GHz are not covered.
 - **Scan gap.** The ESP32 radio switches between promiscuous and scan mode; deauth events
-  during the ~3 s scan window will not be captured.
+  during the passive scan window will not be captured.
 - **Passive discovery takes longer.** AP discovery explicitly requests passive scan mode, so
   the firmware does not send probe requests while building or refreshing its baseline.
 
