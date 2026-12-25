@@ -354,7 +354,10 @@ static size_t g_beaconHead = 0, g_beaconTail = 0;
 static uint32_t g_beaconDrops = 0, g_beaconOversize = 0, g_beaconInvalid = 0;
 static uint32_t g_profileSamples = 0, g_profileChanges = 0;
 static portMUX_TYPE g_beaconMux = portMUX_INITIALIZER_UNLOCKED;
-static unsigned g_scanPhase = 0;
+static BeaconCoverage g_coverage = {};
+static uint32_t g_lastCheck = 0;
+static bool trackSsid(const char* ssid);
+static void scoreSpam();
 
 // Beacons can precede their first scan result, especially with a one-scan
 // baseline. Only promote a cached profile when the scan confirms its BSSID.
@@ -770,17 +773,44 @@ static void drainBeacons() {
         if (empty) break;
         const auto& sample = g_beacons[tail];
         KnownAP* ap = findByBSSID(sample.bytes + 16);
-        if (!g_baselineLearned || (ap && ap->inBaseline && ap->profile.learned)) {
+        {
             BeaconProfile profile = {};
             if (!parseBeaconProfile(sample.bytes, sample.length, profile)) {
                 ++g_beaconInvalid;
             } else {
-                ++g_profileSamples;
-                if (!ap) {
+                if (g_baselineLearned) {
+                    char name[SSID_LEN] = {};
+                    size_t length = 0;
+                    const bool named = extractBeaconSsid(sample.bytes, sample.length,
+                        reinterpret_cast<uint8_t*>(name), sizeof(name), &length) &&
+                        length == strlen(name);
+                    if (named && trackSsid(name)) scoreSpam();
+                    if (ap && named && sameSsid(ap->ssid, name)) {
+                        ap->lastSeen = millis();
+                        if (ap->inBaseline) {
+                            g_coverage.heard = true;
+                            if ((!ap->profile.learned && ap->auth != AUTH_UNKNOWN) &&
+                                protectedAuth(ap->auth) != bool(profile.capabilities & 0x10))
+                                g_coverage.verify = true;
+                        }
+                    } else if (named) {
+                        for (int j = 0; j < g_apCount; ++j) {
+                            if (g_aps[j].inBaseline && sameSsid(g_aps[j].ssid, name)) {
+                                g_coverage.verify = true;
+                                break;
+                            }
+                        }
+                    }
+                    if (!ap && isPineappleBssid(sample.bytes + 16)) g_coverage.verify = true;
+                }
+                if (!g_baselineLearned || (ap && ap->inBaseline && ap->profile.learned))
+                    ++g_profileSamples;
+                if (!ap && !g_baselineLearned) {
                     rememberPending(sample.bytes + 16, profile);
-                } else if (ap->profile.observe(profile, !g_baselineLearned)) {
+                } else if (ap && ap->profile.observe(profile, !g_baselineLearned)) {
                     const unsigned mask = ap->profile.reported;
                     if (mask) ++g_profileChanges;
+                    g_coverage.verify = true;
                     char reason[72];
                     snprintf(reason, sizeof(reason), "AP profile #%u diff=%u",
                              static_cast<unsigned>(ap - g_aps), mask);
@@ -839,31 +869,28 @@ static void markAllInactive() {
 // BEACON / SSID SPAM TRACKER
 // ============================================================
 
-static void updateSpamTracker(int scanCount) {
-    unsigned long now = millis();
-    if (now - g_spamWindowStart > SPAM_WINDOW_MS) {
-        g_spamWindowStart = now; g_spamNew = 0; g_spamCount = 0;
-    }
-    for (int i = 0; i < scanCount; i++) {
-        String s = WiFi.SSID(i);
-        if (s.length() == 0) continue;
-        const char* ssid = s.c_str();
-        bool seenInWindow = false;
-        for (int j = 0; j < g_spamCount; j++) {
-            if (strcmp(g_spamSSIDs[j], ssid) == 0) { seenInWindow = true; break; }
-        }
-        if (seenInWindow || g_spamCount >= MAX_SPAM_SSIDS_TRACKED) continue;
-        bool inBaseline = false;
-        for (int j = 0; j < g_apCount; j++) {
-            if (g_aps[j].inBaseline && sameSsid(g_aps[j].ssid, ssid)) {
-                inBaseline = true; break;
-            }
-        }
-        if (!inBaseline) {
-            strncpy(g_spamSSIDs[g_spamCount++], ssid, SSID_LEN - 1);
-            g_spamNew++;
-        }
-    }
+static void expireSpamWindow() {
+    const unsigned long now = millis();
+    if (now - g_spamWindowStart <= SPAM_WINDOW_MS) return;
+    g_spamWindowStart = now;
+    g_spamNew = g_spamCount = 0;
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+    g_scanEvidence[detectorBit("beacon_flood")].finishScan();
+#endif
+}
+
+static bool trackSsid(const char* ssid) {
+    if (!ssid || !ssid[0] || g_spamCount >= MAX_SPAM_SSIDS_TRACKED) return false;
+    for (int j = 0; j < g_spamCount; ++j)
+        if (!strcmp(g_spamSSIDs[j], ssid)) return false;
+    for (int j = 0; j < g_apCount; ++j)
+        if (g_aps[j].inBaseline && sameSsid(g_aps[j].ssid, ssid)) return false;
+    strncpy(g_spamSSIDs[g_spamCount++], ssid, SSID_LEN - 1);
+    ++g_spamNew;
+    return true;
+}
+
+static void scoreSpam() {
     const int points = beaconFloodPoints(g_spamNew);
     if (points == 3) {
         scoreAdd(points, "beacon_flood", "beacon/SSID flood: very high new-SSID count");
@@ -880,7 +907,13 @@ static void updateSpamTracker(int scanCount) {
 // SCAN-BASED THREAT ANALYSIS
 // ============================================================
 
-static void analyzeScanThreats(int scanCount, bool fullScan) {
+static void updateSpamTracker(int scanCount) {
+    expireSpamWindow();
+    for (int i = 0; i < scanCount; ++i) trackSsid(WiFi.SSID(i).c_str());
+    scoreSpam();
+}
+
+static void analyzeScanThreats(int scanCount) {
     for (int i = 0; i < scanCount; i++) {
         String ssidStr = WiFi.SSID(i);
         const char*  ssid  = ssidStr.c_str();
@@ -975,7 +1008,7 @@ static void analyzeScanThreats(int scanCount, bool fullScan) {
         }
     }
 
-    if (!fullScan) return;
+
     // ── Original encrypted AP absent + open clone present ────
     for (int j = 0; j < g_apCount; j++) {
         if (!g_aps[j].inBaseline)       continue;
@@ -1037,11 +1070,12 @@ static void performScan(bool isBaseline) {
                   isBaseline ? "baseline" : "normal", g_apCount, g_score);
     markAllInactive();
 
-    unsigned dwell = 300;
+    int n = WiFi.scanNetworks(false, true, true, 300);
 #if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
-    dwell = c6ScanDwell(isBaseline, g_scanPhase);
+    g_lastCheck = millis();
+    g_coverage.heard = false;
+    g_coverage.verify = n < 0;
 #endif
-    int n = WiFi.scanNetworks(false, true, true, dwell);
     g_lastScan = millis();
     g_scanDurationMs = g_lastScan - scanStarted;
     g_captureGapMs += g_scanDurationMs;
@@ -1054,7 +1088,7 @@ static void performScan(bool isBaseline) {
 #if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
     // Resume RX before scan result processing and serial output.
     promiscStart();
-    if (!isBaseline) g_scanPhase = (g_scanPhase + 1) % 3;
+
 #endif
     Serial.printf("[canary] scan found %d APs\n", n);
 
@@ -1092,15 +1126,11 @@ static void performScan(bool isBaseline) {
         }
     } else {
         updateSpamTracker(n);
-        const bool fullScan = dwell == 300;
-        analyzeScanThreats(n, fullScan);
+        analyzeScanThreats(n);
         for (size_t i = 0; i < 9; ++i) {
-            // A short scan can miss a beacon. Only a full scan can
-            // rearm AP findings. The SSID flood has its own time window.
-            if (!fullScan && i != detectorBit("beacon_flood")) {
-                g_scanEvidence[i].seen = false;
-                continue;
-            }
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+            if (i == detectorBit("beacon_flood")) continue;
+#endif
             g_scanEvidence[i].finishScan();
         }
     }
@@ -1178,6 +1208,12 @@ static void printHeartbeat() {
     Serial.printf("[canary] listen_ms=%lu hop_errors=%lu plan_slots=%u\n",
                   (unsigned long)listenClock(), (unsigned long)g_hopErrors, (unsigned)g_plan.count);
 #if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+    unsigned recent = 0;
+    const unsigned long stamp = millis();
+    for (int i = 0; i < g_apCount; ++i)
+        if (g_aps[i].inBaseline && stamp - g_aps[i].lastSeen <= SCAN_INTERVAL_MS) ++recent;
+    Serial.printf("[canary] recent_aps=%u checks=%lu skipped=%lu\n", recent,
+                  (unsigned long)g_coverage.checks, (unsigned long)g_coverage.skipped);
     unsigned learned = 0, changed = 0;
     for (int i = 0; i < g_apCount; ++i) {
         if (g_aps[i].profile.learned) ++learned;
@@ -1347,6 +1383,7 @@ void loop() {
     drainDeauthQueue();
     drainPwnaQueue();
 #if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+    expireSpamWindow();
     drainBeacons();
 #endif
 
@@ -1367,8 +1404,17 @@ void loop() {
         if (now - g_lastScan >= BASELINE_SCAN_INTERVAL_MS)
             performScan(true);
     } else {
-        if (now - g_lastScan >= SCAN_INTERVAL_MS)
-            performScan(false);
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+        if (now - g_lastCheck >= SCAN_INTERVAL_MS) {
+            g_lastCheck = now;
+            // Keep checking confirmed threats at the original cadence.
+            for (size_t bit = 1; bit <= 7; ++bit)
+                if (g_scanEvidence[bit].peak) g_coverage.verify = true;
+            if (g_coverage.needScan(now, g_lastScan)) performScan(false);
+        }
+#else
+        if (now - g_lastScan >= SCAN_INTERVAL_MS) performScan(false);
+#endif
     }
 
     delay(10);

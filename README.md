@@ -160,7 +160,7 @@ corroborating signal.
 ---
 
 ### 9. Beacon / SSID Flood
-Counts new SSIDs (not in baseline) within a 30-second window reset at the next scan after expiry.
+Counts new SSIDs (not in baseline) within a 30-second window. The C6 combines valid beacon names with scan results and expires the window in the main loop. Other boards update on scans.
 
 | Condition | Score |
 |-----------|-------|
@@ -206,12 +206,21 @@ bursts. Serial heartbeats include cumulative capture time (`listen_ms`), channel
 selection failures (`hop_errors`) and schedule length (`plan_slots`).
 
 The C6 starts capture before the first baseline scan and resumes it before
-processing scan results. Baseline scans spend 300 ms per channel. After learning,
-the passive scan sequence is 180, 180, 300 ms per channel, still with 20 seconds
-between scan completion and the next start. Short scans can miss weak APs or
-long beacon intervals. Only full scans award missing-original points or rearm
-AP findings. This can delay missing-original alerts by two scans. The SSID flood
-window is independent. Measure steady-state coverage over several cycles as
+processing scan results. All scans use 300 ms per channel. After learning, every
+20 seconds the C6 checks whether a valid beacon matched a baseline BSSID and
+its exact nonempty SSID. Such beacons refresh last-seen time without modifying
+the reference. If at least one match was heard, a quiet check skips scanning.
+The full passive sweep remains mandatory after 180 seconds. Missing coverage,
+a changed fingerprint, an unfamiliar BSSID advertising a baseline name,
+a new Pineapple pattern or an active scan-based AP finding can trigger an
+earlier sweep. A failed scan is retried at the next check. Only scan results
+establish missing-original evidence and rearm scan-based AP findings.
+
+Serial heartbeats show baseline APs seen by scan or beacon in the past 20 seconds
+(`recent_aps`), periodic decisions (`checks`) and avoided sweeps (`skipped`).
+A single matching AP does not guarantee coverage of every channel. Weak, hidden,
+oversized or unprofiled beacons can delay discovery until the next sweep.
+Measure steady-state coverage over several cycles as
 the change in `listen_ms` divided by the change in `uptime_ms`. BLE still pauses RX.
 
 ### C6 AP fingerprints

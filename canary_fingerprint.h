@@ -5,10 +5,22 @@
 
 namespace canary {
 
-// Passive scan dwell in ms per channel. Always start learning at full dwell.
-inline unsigned c6ScanDwell(bool learning, unsigned phase) {
-    return learning || phase == 2 ? 300 : 180;
-}
+// Evaluate once per normal scan interval. Require actual baseline traffic
+// before skipping a scan. Unsigned elapsed time survives millis() rollover.
+struct BeaconCoverage {
+    bool heard;
+    bool verify;
+    uint32_t checks;
+    uint32_t skipped;
+
+    bool needScan(uint32_t now, uint32_t lastScan) {
+        ++checks;
+        const bool due = !heard || verify || now - lastScan >= 180000u;
+        heard = verify = false;
+        if (!due) ++skipped;
+        return due;
+    }
+};
 
 enum ProfileDifference : uint8_t {
     PROFILE_TIMING = 1, PROFILE_CAPS = 2, PROFILE_RATES = 4,

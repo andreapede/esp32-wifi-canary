@@ -66,10 +66,20 @@ static void test_freeze_and_recovery() {
 }
 
 static void test_scan_schedule() {
-    for (unsigned i = 0; i < 3; ++i) TEST_ASSERT_EQUAL(300, c6ScanDwell(true, i));
-    TEST_ASSERT_EQUAL(180, c6ScanDwell(false, 0));
-    TEST_ASSERT_EQUAL(180, c6ScanDwell(false, 1));
-    TEST_ASSERT_EQUAL(300, c6ScanDwell(false, 2));
+    BeaconCoverage c = {};
+    TEST_ASSERT_TRUE(c.needScan(20000, 0));
+    c.heard = true;
+    TEST_ASSERT_FALSE(c.needScan(40000, 20000));
+    TEST_ASSERT_TRUE(c.needScan(60000, 20000));
+    c.heard = c.verify = true;
+    TEST_ASSERT_TRUE(c.needScan(80000, 60000));
+    TEST_ASSERT_FALSE(c.verify);
+    c.heard = true;
+    TEST_ASSERT_TRUE(c.needScan(260000, 80000));
+    c.heard = true;
+    TEST_ASSERT_FALSE(c.needScan(10000, UINT32_MAX - 10000));
+    TEST_ASSERT_EQUAL(6, c.checks);
+    TEST_ASSERT_EQUAL(2, c.skipped);
 }
 
 int main() {
