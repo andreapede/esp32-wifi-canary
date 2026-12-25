@@ -213,6 +213,17 @@ Seven more profiles share the same detection core. See `docs/hardware-matrix.md`
 
 The landscape dashboard shows live threat state and score, AP count, current hopping channel (`1`/`6`/`11`), probe counter, baseline progress bar, last detection details, scan indicator, and uptime with flicker-free partial updates.
 
+#### Display States Preview (320×172 Landscape ST7789 + Onboard RGB LED)
+
+![Waveshare ESP32-C6-LCD-1.47 Alert States Overview](docs/images/c6-screens-overview.png)
+
+| State | Screen & RGB LED Render | Trigger / Score | Home Assistant (BTHome v2) |
+|-------|-------------------------|-----------------|----------------------------|
+| **LEARNING** (Startup) | ![Learning Screen](docs/images/c6-screen-learning.png) | Baseline learning (~24 s, 3 passive scans). Blue pulsing LED + progress bar. | `Problem: OK`, `Safety: Safe`, `Text: Learning X/3` |
+| **NORMAL** | ![Normal Screen](docs/images/c6-screen-normal.png) | Score `0–2`. Solid green LED; all 9 passive detectors active. | `Problem: OK`, `Safety: Safe`, `Text: Normal` |
+| **CAUTION** | ![Caution Screen](docs/images/c6-screen-caution.png) | Score `3–5` (e.g. open clone, elevated deauth/probe/beacon rate). Solid yellow/amber LED. | `Problem: Problem` (`on`), `Safety: Safe`, `Text: OpenClone:<SSID>` |
+| **ALERT** | ![Alert Screen](docs/images/c6-screen-alert.png) | Score `6+` (e.g. deauth flood, evil twin, Pwnagotchi active, Pineapple OUI). Fast pulsing red LED + `HOLD` countdown. | `Problem: Problem` (`on`), `Safety: Unsafe` (`on`), `Text: Deauth ALERT` |
+
 #### BLE BTHome v2 Beacon (Home Assistant / Shelly Bluetooth Proxy)
 
 The `waveshare-esp32-c6-lcd-147` environment also enables `-DCANARY_BLE_BEACON` (`canary_ble_beacon.h`), broadcasting non-connectable **BTHome v2** BLE advertisements (`WiFiCanary`, service UUID `0xFCD2`, +9 dBm) while keeping Wi-Fi strictly passive (promiscuous mode pauses briefly for each 2-packet burst):
