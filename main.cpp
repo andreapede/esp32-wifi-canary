@@ -28,6 +28,7 @@
 #if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
 #include "canary_fingerprint.h"
 #include "canary_incident.h"
+#include "canary_recovery.h"
 #endif
 #include "canary_event.h"
 #include "canary_config.h"
@@ -249,6 +250,19 @@ static volatile uint32_t g_parserRejects = 0;
 static volatile uint32_t g_channelFrames[15] = {};
 static uint32_t      g_minFreeHeap = UINT32_MAX;
 
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+static RadioRecovery g_recovery = {};
+static const char* const kRadioStatus = "WiFi unavailable";
+#endif
+
+static CanaryState currentState() {
+    const CanaryState state = stateFor(g_baselineLearned, g_score);
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+    if (g_recovery.unavailable() && state == STATE_NORMAL) return STATE_STARTUP;
+#endif
+    return state;
+}
+
 static void emitEvent(const char* eventType, const char* detectorId,
                       int scoreDelta, const char* reason,
                       const char* ssid = nullptr, const char* bssid = nullptr,
@@ -263,7 +277,7 @@ static void emitEvent(const char* eventType, const char* detectorId,
         detectorId,
         scoreDelta,
         g_score,
-        stateFor(g_baselineLearned, g_score),
+        currentState(),
         reason,
         ssid,
         bssid,
@@ -513,8 +527,11 @@ static void promiscStart() {
     if (g_promisc) return;
     WiFi.mode(WIFI_STA);
     wifi_promiscuous_filter_t filt = { .filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT };
-    esp_wifi_set_promiscuous_filter(&filt);
-    esp_wifi_set_promiscuous_rx_cb(&wifiSniffer);
+    if (esp_wifi_set_promiscuous_filter(&filt) != ESP_OK ||
+        esp_wifi_set_promiscuous_rx_cb(&wifiSniffer) != ESP_OK) {
+        Serial.println("[canary] passive capture setup failed");
+        return;
+    }
     tuneChannel();
     if (esp_wifi_set_promiscuous(true) != ESP_OK) {
         Serial.println("[canary] passive capture unavailable");
@@ -1143,6 +1160,38 @@ static void analyzeScanThreats(int scanCount) {
 static unsigned long g_lastScan = 0;
 static bool g_radio2gReady = true;
 
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+static bool acceptScan(int count) {
+    bool found = false;
+    for (int i = 0; i < count; ++i) {
+        if (WiFi.BSSID(i)) { found = true; break; }
+    }
+    const bool lost = g_recovery.unavailable();
+    if (found) promiscStart();
+    const bool usable = found && g_promisc;
+    const bool restart = g_recovery.record(usable, millis());
+    if (usable) {
+        if (lost) emitEvent("observation", "radio_recovery", 0, "WiFi capture restored");
+        return true;
+    }
+
+    // Never use a failed scan as evidence of absence or baseline progress.
+    WiFi.scanDelete();
+    g_coverage.verify = true;
+    Serial.printf("[canary] unusable scan result=%d failures=%u\n", count, g_recovery.failures);
+    if (restart) {
+        const esp_err_t stopped = esp_wifi_stop();
+        const esp_err_t started = esp_wifi_start();
+        Serial.printf("[canary] radio restart #%lu stop=%d start=%d\n",
+                      (unsigned long)g_recovery.attempts, (int)stopped, (int)started);
+        emitEvent("observation", "radio_recovery", 0,
+                  started == ESP_OK ? "WiFi restart pending verification" : "WiFi restart failed");
+    }
+    promiscStart();
+    return false;
+}
+#endif
+
 static void performScan(bool isBaseline) {
     if (!g_radio2gReady) {
         g_lastScan = millis();
@@ -1153,7 +1202,6 @@ static void performScan(bool isBaseline) {
     boardShowScan();
     Serial.printf("[canary] %s scan (aps=%d score=%d)\n",
                   isBaseline ? "baseline" : "normal", g_apCount, g_score);
-    markAllInactive();
 
     int n = WiFi.scanNetworks(false, true, true, 300);
 #if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
@@ -1165,16 +1213,16 @@ static void performScan(bool isBaseline) {
     g_scanDurationMs = g_lastScan - scanStarted;
     g_captureGapMs += g_scanDurationMs;
 
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+    if (!acceptScan(n)) return;
+#else
     if (n < 0) {
         Serial.printf("[canary] scan error: %d\n", n);
         promiscStart();
         return;
     }
-#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
-    // Resume RX before scan result processing and serial output.
-    promiscStart();
-
 #endif
+    markAllInactive();
     Serial.printf("[canary] scan found %d APs\n", n);
 
     for (int i = 0; i < n; i++) {
@@ -1231,7 +1279,7 @@ static void performScan(bool isBaseline) {
 // ============================================================
 
 static void updateState() {
-    const CanaryState next = stateFor(g_baselineLearned, g_score);
+    const CanaryState next = currentState();
     if (next != g_state) {
         static const char* n[] = { "STARTUP","NORMAL","CAUTION","ALERT" };
         Serial.printf("[canary] %s → %s  (score=%d  \"%s\")\n",
@@ -1254,13 +1302,17 @@ static CanaryState   g_lastBleState  = STATE_STARTUP;
 static char          g_lastBleReason[72] = "";
 
 #if defined(CANARY_BLE_BEACON)
+static const char* bleOverride() {
+    return g_recovery.unavailable() && g_state == STATE_STARTUP ? kRadioStatus : g_incidentText;
+}
+
 static void sendBleBeaconBurst(uint16_t burstMs = kBleDefaultBurstMs) {
     const bool wasPromisc = g_promisc;
     if (wasPromisc) promiscStop();
     bleBeaconBroadcast(g_state, g_score, g_apCount, g_scoreReason, g_lastSsid,
                        static_cast<uint8_t>(g_baselineScansDone),
-                       g_config.baselineScans, burstMs, g_incidentText);
-    memcpy(g_lastIncidentText, g_incidentText, sizeof(g_lastIncidentText));
+                       g_config.baselineScans, burstMs, bleOverride());
+    snprintf(g_lastIncidentText, sizeof(g_lastIncidentText), "%s", bleOverride());
     g_lastBleBeacon = millis();
     g_lastBleScore = g_score;
     g_lastBleState = g_state;
@@ -1273,7 +1325,7 @@ static void sendBleBeaconBurst(uint16_t burstMs = kBleDefaultBurstMs) {
 static void tickBleBeacon() {
 #if defined(CANARY_BLE_BEACON)
     const unsigned long now = millis();
-    const bool changed = strcmp(g_incidentText, g_lastIncidentText) != 0 ||
+    const bool changed = strcmp(bleOverride(), g_lastIncidentText) != 0 ||
                          (g_state != g_lastBleState) ||
                          (g_score != g_lastBleScore) ||
                          (strcmp(g_scoreReason, g_lastBleReason) != 0);
@@ -1297,6 +1349,8 @@ static void printHeartbeat() {
 #if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
     Serial.printf("[canary] incidents_active=%u incidents_started=%lu\n",
                   g_activeIncidents, (unsigned long)g_incidentStarts);
+    Serial.printf("[canary] radio_restarts=%lu scan_failures=%u\n",
+                  (unsigned long)g_recovery.attempts, g_recovery.failures);
     unsigned recent = 0;
     const unsigned long stamp = millis();
     for (int i = 0; i < g_apCount; ++i)
@@ -1472,7 +1526,10 @@ void loop() {
         false,
     };
 #if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
-    if (g_activeIncidents)
+    if (g_recovery.unavailable() && g_state == STATE_STARTUP)
+        boardTick(g_state, g_score, kRadioStatus, nullptr, nullptr,
+                  -1, -127, false, &telemetry);
+    else if (g_activeIncidents)
         boardTick(g_state, g_score, g_incidentDisplay, nullptr, nullptr,
                   -1, -127, g_baselineLearned, &telemetry, true);
     else
@@ -1513,6 +1570,7 @@ void loop() {
             // Keep checking confirmed threats at the original cadence.
             for (size_t bit = 1; bit <= 7; ++bit)
                 if (g_scanEvidence[bit].peak) g_coverage.verify = true;
+            if (g_recovery.failures || !g_promisc) g_coverage.verify = true;
             if (g_coverage.needScan(now, g_lastScan)) performScan(false);
         }
 #else

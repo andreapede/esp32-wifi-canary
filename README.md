@@ -223,6 +223,21 @@ oversized or unprofiled beacons can delay discovery until the next sweep.
 Measure steady-state coverage over several cycles as
 the change in `listen_ms` divided by the change in `uptime_ms`. BLE still pauses RX.
 
+### C6 Wi-Fi recovery
+
+Only a passive scan with at least one BSSID and a working promiscuous receiver
+advances learning. Empty or failed scans preserve existing APs and do not
+count as missing-original evidence. The C6 retries at the next scheduled check.
+After three consecutive unusable scans it stops and starts the Wi-Fi driver.
+Retries are limited to one driver restart per minute. A later usable scan
+clears the failure state. No board reboot or configuration erase is required.
+
+During recovery the LCD and BTHome Text show `WiFi unavailable` in place of
+normal status. Existing caution and alert states take priority. A location
+with no visible APs can also trigger recovery. Serial observation events use
+`radio_recovery`. Heartbeats include cumulative `radio_restarts` and consecutive
+`scan_failures` (saturated at three).
+
 ### C6 AP fingerprints
 
 During learning the first valid beacon profile for a scan-confirmed BSSID becomes

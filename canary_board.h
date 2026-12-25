@@ -485,7 +485,7 @@ inline void boardDrawDisplay(CanaryState state, int score, const char* reason,
         g_boardTft.setTextColor(accent, kC6CardBg);
         g_boardTft.setCursor(14, 79);
         if (safeReason[0]) {
-            g_boardTft.print(incident ? "CORRELATED INCIDENT" : "LAST DETECTION");
+            g_boardTft.print(!baselineLearned ? "RADIO RECOVERY" : (incident ? "CORRELATED INCIDENT" : "LAST DETECTION"));
         } else if (!baselineLearned) {
             g_boardTft.print("BASELINE LEARNING");
         } else {
