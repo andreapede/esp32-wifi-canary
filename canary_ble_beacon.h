@@ -103,12 +103,13 @@ inline void bleBeaconBegin() {
 inline void bleBeaconBroadcast(CanaryState state, int score, int apCount,
                                const char* reason, const char* ssid,
                                uint8_t baseDone, uint8_t baseTarget,
-                               uint16_t burstMs = kBleDefaultBurstMs) {
+                               uint16_t burstMs = kBleDefaultBurstMs, const char* incident = nullptr) {
     if (!g_bleReady) return;
 
     // Packet 1: BTHome v2 Text (0x53) so HA updates text BEFORE Problem/Safety trigger fires.
     char textBuf[kBleMaxTextLen + 1];
-    bleFormatSummary(textBuf, sizeof(textBuf), state, reason, ssid, baseDone, baseTarget);
+    if (incident && *incident) snprintf(textBuf, sizeof(textBuf), "%s", incident);
+    else bleFormatSummary(textBuf, sizeof(textBuf), state, reason, ssid, baseDone, baseTarget);
     const uint8_t textLen = static_cast<uint8_t>(strlen(textBuf));
     const uint8_t textPktId = ++g_blePacketId;
 
@@ -162,7 +163,7 @@ inline void bleBeaconBroadcast(CanaryState state, int score, int apCount,
 
 inline void bleBeaconBegin() {}
 inline void bleBeaconBroadcast(CanaryState, int, int, const char*, const char*,
-                               uint8_t, uint8_t, uint16_t = 0) {}
+                               uint8_t, uint8_t, uint16_t = 0, const char* = nullptr) {}
 
 #endif
 

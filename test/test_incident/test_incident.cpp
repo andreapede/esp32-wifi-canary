@@ -65,8 +65,33 @@ static void burst_identity() {
     TEST_ASSERT_FALSE(attributableBurst(x, x, 0, 0));
 }
 
+static void incident_summary() {
+    IncidentView view = {};
+    char lcd[72], ble[20];
+    view.include(1, Incident::signalMask(SECURITY_IE) | Incident::signalMask(OPEN_AP));
+    view.include(12, Incident::signalMask(BURST) | Incident::signalMask(CLONE));
+    view.include(15, 0);
+    view.format(lcd, sizeof(lcd), ble, sizeof(ble));
+    TEST_ASSERT_EQUAL_STRING("2 active | AP #12: burst clone", lcd);
+    TEST_ASSERT_EQUAL_STRING("INC 2 AP12 BC", ble);
+    view = {};
+    view.format(lcd, sizeof(lcd), ble, sizeof(ble));
+    TEST_ASSERT_EQUAL_STRING("", ble);
+    TEST_ASSERT_EQUAL_STRING("", lcd);
+}
+
+static void packet_limit() {
+    IncidentView view = {96, 95, 31};
+    char lcd[72], ble[20];
+    view.format(lcd, sizeof(lcd), ble, sizeof(ble));
+    TEST_ASSERT_EQUAL_STRING("INC 96 AP95 BPDOC", ble);
+    TEST_ASSERT_TRUE(strlen(ble) <= 19);
+}
+
 int main() {
     UNITY_BEGIN();
+    RUN_TEST(incident_summary);
+    RUN_TEST(packet_limit);
     RUN_TEST(lifecycle);
     RUN_TEST(independent_aps_and_cross_bssid);
     RUN_TEST(recovery_and_reverse_order);

@@ -337,7 +337,7 @@ inline bool boardButtonPressed() {
 inline void boardDrawDisplay(CanaryState state, int score, const char* reason,
                              const char* source, const char* ssid,
                              int channel, int rssi, bool baselineLearned,
-                             const BoardTelemetry* telemetry = nullptr) {
+                             const BoardTelemetry* telemetry = nullptr, bool incident = false) {
     if (!(g_boardOutputFlags & OUTPUT_DISPLAY)) return;
 #if defined(CANARY_BOARD_M5STACK_BASIC) || defined(CANARY_BOARD_CORE2_AWS) || \
     defined(CANARY_BOARD_M5STICKC_PLUS_SE)
@@ -485,7 +485,7 @@ inline void boardDrawDisplay(CanaryState state, int score, const char* reason,
         g_boardTft.setTextColor(accent, kC6CardBg);
         g_boardTft.setCursor(14, 79);
         if (safeReason[0]) {
-            g_boardTft.print("LAST DETECTION");
+            g_boardTft.print(incident ? "CORRELATED INCIDENT" : "LAST DETECTION");
         } else if (!baselineLearned) {
             g_boardTft.print("BASELINE LEARNING");
         } else {
@@ -600,7 +600,7 @@ inline void boardDrawDisplay(CanaryState state, int score, const char* reason,
 inline void boardTick(CanaryState state, int score, const char* reason,
                       const char* source, const char* ssid,
                       int channel, int rssi, bool baselineLearned,
-                      const BoardTelemetry* telemetry = nullptr) {
+                      const BoardTelemetry* telemetry = nullptr, bool incident = false) {
 #if defined(CANARY_M5UNIFIED)
     M5.update();
 #endif
@@ -620,7 +620,7 @@ inline void boardTick(CanaryState state, int score, const char* reason,
     strncpy(g_boardLastReason, reason ? reason : "", sizeof(g_boardLastReason) - 1);
     g_boardLastReason[sizeof(g_boardLastReason) - 1] = '\0';
     g_boardLastDraw = millis();
-    boardDrawDisplay(state, score, reason, source, ssid, channel, rssi, baselineLearned, telemetry);
+    boardDrawDisplay(state, score, reason, source, ssid, channel, rssi, baselineLearned, telemetry, incident);
 }
 
 }  // namespace canary

@@ -265,9 +265,24 @@ the contributing signals change and an end when the combination no longer holds.
   and exact SSID with open or downgraded security. Rate and timing changes alone
   do not qualify. Scan results replace prior scan evidence. A matching security
   profile clears the beacon evidence.
-- Incident reports use a boot-local AP index. They add no points and leave LED
-  and BLE behavior unchanged. Coincidence is possible after legitimate network
+- Incident reports use a boot-local AP index. They add no points and leave LED, Problem and Safety thresholds unchanged. Coincidence is possible after legitimate network
   changes. Spoofed headers cannot establish who transmitted the frames.
+
+While incidents are active the C6 display shows **CORRELATED INCIDENT**, the
+active count, one AP index and the linked signals. It prioritizes bursts, then
+the lowest AP index. The existing Home Assistant BTHome Text entity shows
+the same selection. For example, `INC 2 AP12 BC` means two active incidents,
+with a burst and clone associated with AP #12. Codes are B (burst), P (security
+profile), D (downgrade), O (open on the original AP) and C (new open clone).
+When the last incident ends, the normal summaries return. A change to this
+summary triggers the existing BLE burst and briefly pauses Wi-Fi reception.
+
+To track correlated incidents separately from the score in Home Assistant,
+use this template with the actual BTHome Text entity ID:
+
+```jinja
+{{ states('sensor.wificanary_text').startswith('INC ') }}
+```
 
 Heartbeats include `incidents_active` and cumulative `incidents_started`.
 The reset button clears pending evidence and active incidents. The cumulative
@@ -322,7 +337,7 @@ The landscape dashboard shows live threat state and score, AP count, current hop
 
 The `waveshare-esp32-c6-lcd-147` environment also enables `-DCANARY_BLE_BEACON` (`canary_ble_beacon.h`), broadcasting non-connectable **BTHome v2** BLE advertisements (`WiFiCanary`, service UUID `0xFCD2`, +9 dBm) while keeping Wi-Fi strictly passive (promiscuous mode pauses briefly for each 2-packet burst):
 - **Heartbeat:** 2 × 350 ms packets every 30 s
-- **Immediate alert:** 2 × 450 ms packets on any state, score, or reason change (Text packet sent first so automations read the updated reason)
+- **Immediate alert:** 2 × 450 ms packets on any state, score, reason or incident summary change (Text packet sent first so automations read the updated reason)
 - **BTHome v2 sensors (auto-discovered in Home Assistant via Shelly Gen2/3 Bluetooth Proxy or ESPHome BT Proxy):**
   - `0x00` Packet ID
   - `0x09` Count (`uint8`) — Threat Score

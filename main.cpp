@@ -545,17 +545,20 @@ static void channelHop() {
 #if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
 static KnownAP* findByBSSID(const uint8_t* bssid);
 static unsigned g_activeIncidents = 0;
+static char g_incidentDisplay[72] = {};
+static char g_incidentText[20] = {};
+static char g_lastIncidentText[20] = {};
 static uint32_t g_incidentStarts = 0;
 
 static void evaluateIncidents() {
     const uint32_t now = millis();
-    g_activeIncidents = 0;
+    IncidentView view = {};
     for (int i = 0; i < g_apCount; ++i) {
         auto& ap = g_aps[i];
         if (!ap.inBaseline || (!ap.incident.present && !ap.incident.reported)) continue;
         const auto step = ap.incident.evaluate(now, SCORE_DECAY_INTERVAL_MS);
         const uint8_t mask = ap.incident.reported;
-        if (mask) ++g_activeIncidents;
+        view.include(i, mask);
         if (step == IncidentStep::None) continue;
         if (step == IncidentStep::Start) ++g_incidentStarts;
         char reason[72];
@@ -569,6 +572,9 @@ static void evaluateIncidents() {
                  mask & Incident::signalMask(CLONE) ? " clone" : "");
         emitEvent("incident", "ap_correlation", 0, reason);
     }
+    if (view.count || g_activeIncidents)
+        view.format(g_incidentDisplay, sizeof(g_incidentDisplay), g_incidentText, sizeof(g_incidentText));
+    g_activeIncidents = view.count;
 }
 #endif
 
@@ -1253,7 +1259,8 @@ static void sendBleBeaconBurst(uint16_t burstMs = kBleDefaultBurstMs) {
     if (wasPromisc) promiscStop();
     bleBeaconBroadcast(g_state, g_score, g_apCount, g_scoreReason, g_lastSsid,
                        static_cast<uint8_t>(g_baselineScansDone),
-                       g_config.baselineScans, burstMs);
+                       g_config.baselineScans, burstMs, g_incidentText);
+    memcpy(g_lastIncidentText, g_incidentText, sizeof(g_lastIncidentText));
     g_lastBleBeacon = millis();
     g_lastBleScore = g_score;
     g_lastBleState = g_state;
@@ -1266,7 +1273,8 @@ static void sendBleBeaconBurst(uint16_t burstMs = kBleDefaultBurstMs) {
 static void tickBleBeacon() {
 #if defined(CANARY_BLE_BEACON)
     const unsigned long now = millis();
-    const bool changed = (g_state != g_lastBleState) ||
+    const bool changed = strcmp(g_incidentText, g_lastIncidentText) != 0 ||
+                         (g_state != g_lastBleState) ||
                          (g_score != g_lastBleScore) ||
                          (strcmp(g_scoreReason, g_lastBleReason) != 0);
     if (!changed && now - g_lastBleBeacon < BLE_BEACON_INTERVAL_MS) return;
@@ -1334,6 +1342,7 @@ static void handleButton() {
 #if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
         for (auto& ap : g_aps) ap.incident = {};
         g_activeIncidents = 0;
+        g_incidentText[0] = g_incidentDisplay[0] = 0;
 #endif
         for (auto& e : g_scanEvidence) e = {};
         g_pwnaEvidence = {};
@@ -1462,6 +1471,12 @@ void loop() {
         g_config.baselineScans,
         false,
     };
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+    if (g_activeIncidents)
+        boardTick(g_state, g_score, g_incidentDisplay, nullptr, nullptr,
+                  -1, -127, g_baselineLearned, &telemetry, true);
+    else
+#endif
     boardTick(g_state, g_score, g_scoreReason, g_lastSource, g_lastSsid,
               g_lastEventChannel, g_lastEventRssi, g_baselineLearned, &telemetry);
     channelHop();

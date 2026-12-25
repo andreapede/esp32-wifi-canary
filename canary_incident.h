@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include <stdio.h>
 #include "canary_core.h"
 
 namespace canary {
@@ -46,6 +47,38 @@ struct Incident {
         if (previous == next) return IncidentStep::None;
         if (!next) return IncidentStep::End;
         return previous ? IncidentStep::Update : IncidentStep::Start;
+    }
+};
+
+struct IncidentView {
+    unsigned count;
+    unsigned index;
+    uint8_t mask;
+
+    void include(unsigned ap, uint8_t signals) {
+        if (!signals) return;
+        ++count;
+        // Prefer a burst, then the lowest baseline index in table order.
+        if (!mask || ((signals & 1) && !(mask & 1))) {
+            index = ap;
+            mask = signals;
+        }
+    }
+
+    void format(char* lcd, size_t lcdSize, char* ble, size_t bleSize) const {
+        lcd[0] = ble[0] = 0;
+        if (!count) return;
+        char codes[SIGNAL_COUNT + 1] = {};
+        const char* labels[] = {" burst", " profile", " downgrade", " open", " clone"};
+        size_t used = 0;
+        snprintf(lcd, lcdSize, "%u active | AP #%u:", count, index);
+        for (unsigned i = 0; i < SIGNAL_COUNT; ++i) {
+            if (!(mask & (1u << i))) continue;
+            codes[used++] = "BPDOC"[i];
+            const size_t pos = strlen(lcd);
+            snprintf(lcd + pos, lcdSize - pos, "%s", labels[i]);
+        }
+        snprintf(ble, bleSize, "INC %u AP%u %s", count, index, codes);
     }
 };
 
