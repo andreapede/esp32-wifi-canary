@@ -17,7 +17,7 @@ Pwnagotchi wardrivers, WiFi Pineapple hardware, security downgrades, and beacon 
 It **does not**:
 - Connect to any network
 - Capture or store credentials
-- Transmit any frames
+- Transmit Wi-Fi frames (the C6 uses BLE for status)
 - Perform deauthentication
 - Decrypt or inspect traffic
 
@@ -52,15 +52,14 @@ captured, and active attack policy. Parsed with a lightweight byte-search — no
 
 | Condition | Score |
 |-----------|-------|
-| Pwnagotchi detected, passive (deauth=false) | +2 → caution |
-| Pwnagotchi detected, **deauth policy ON** | +4 → alert |
+| Pwnagotchi detected, passive (deauth=false) | +2 |
+| Pwnagotchi detected, **deauth policy ON** | +4 |
 
-When `deauth=true`, the pwnagotchi is actively flooding deauthentication frames to disconnect
-nearby clients and force handshake captures.
+The advertised policy is a hint. Actual deauthentication frames are counted separately.
 
 ```
 [canary] PWNAGOTCHI: name='pwn0' deauth=YES rssi=-62
-[canary] PWNAGOTCHI ALERT: 'pwn0' is attacking (deauth=true) rssi=-62
+[canary] PWNAGOTCHI ALERT: 'pwn0' advertises deauth=true rssi=-62
 ```
 
 ---
@@ -71,9 +70,9 @@ Hak5 WiFi Pineapple devices use BSSIDs where bytes `[1]` and `[2]` are `0x13` an
 
 | Condition | Score |
 |-----------|-------|
-| Pineapple BSSID pattern detected | +4 → alert |
+| Pineapple BSSID pattern detected | +4 |
 
-The 1337 OUI is not assigned to any legitimate device manufacturer.
+Unrelated devices may also match this two-byte pattern.
 
 ```
 [canary] PINEAPPLE ALERT: SSID='FreeAirport_WiFi' bssid=aa:13:37:xx:xx:xx rssi=-55
@@ -83,14 +82,14 @@ The 1337 OUI is not assigned to any legitimate device manufacturer.
 
 ### 3. Probe Request Flood
 Counts 802.11 probe request frames (management subtype 4) in promiscuous mode in a
-10-second rolling window. A high-rate flood correlates with:
+10-second capture window excluding scan and BLE pauses. A high-rate flood correlates with:
 - Post-deauth client thrashing (clients frantically probing after being disconnected)
 - Aggressive scanning tools (Pineapple, aircrack-ng, etc.)
 
 | Condition | Score |
 |-----------|-------|
-| ≥ 40 probes / 10 s | +1 → caution |
-| ≥ 80 probes / 10 s | +3 → alert |
+| ≥ 40 probes / 10 s | +1 |
+| ≥ 80 probes / 10 s | +3 |
 
 Intentionally lower-scored because busy venues (airports, conferences) generate legitimate
 probe noise. Most meaningful when combined with other signals.
@@ -99,12 +98,12 @@ probe noise. Most meaningful when combined with other signals.
 
 ### 4. Deauthentication / Disassociation Burst
 Counts 802.11 deauth (subtype 12) and disassoc (subtype 10) frames per source in a 5-second
-rolling window.
+fixed window.
 
 | Condition | Score |
 |-----------|-------|
-| ≥ 8 frames/window from same source | +2 → caution |
-| ≥ 20 frames/window from same source | +4 → alert |
+| ≥ 8 frames/window from same source | +2 |
+| ≥ 20 frames/window from same source | +4 |
 | ≥ 5 broadcast deauth frames | +1 |
 
 A handful of deauth frames around a normal roam event will not trigger. Sustained bursts
@@ -120,9 +119,9 @@ After baseline learning, if a previously WPA/WPA2/WPA3-only SSID appears as an o
 |-----------|-------|
 | Same SSID, now OPEN, baseline was encrypted | +3 |
 | BSSID not in baseline | +1 |
-| Clone signal ≥ 10 dB stronger than known AP | +1 |
+| Clone signal > 10 dB stronger than known AP | +1 |
 
-Max +5 on a fully loaded evil-twin → immediate red alert.
+A clone alone contributes at most +5 at standard sensitivity (yellow from zero).
 
 ---
 
@@ -132,7 +131,7 @@ the real AP may have been pushed off-air by a stronger attacker clone.
 
 | Condition | Score |
 |-----------|-------|
-| Original gone, open version present | +3 → alert |
+| Original gone, open version present | +3 |
 
 ---
 
@@ -141,8 +140,8 @@ Same SSID as a baseline AP but with weaker encryption observed.
 
 | Condition | Score |
 |-----------|-------|
-| WPA3 → WPA2 or similar 1-rank drop | +1 |
-| 2+ rank drop (e.g. WPA2 → WEP) | +3 |
+| WPA2 → WPA (one rank) | +1 |
+| 2+ rank drop (e.g. WPA3 → WPA2) | +3 |
 
 Open downgrades are scored by detection engine 5 instead.
 
@@ -156,17 +155,17 @@ corroborating signal.
 | Condition | Score |
 |-----------|-------|
 | Different vendor OUI | +1 |
-| Also ≥ 10 dB stronger than known AP | +2 total |
+| Also > 10 dB stronger than known AP | +2 total |
 
 ---
 
 ### 9. Beacon / SSID Flood
-Counts new SSIDs (not in baseline) within a 30-second rolling window.
+Counts new SSIDs (not in baseline) within a 30-second window reset at the next scan after expiry.
 
 | Condition | Score |
 |-----------|-------|
-| ≥ 15 new SSIDs / 30 s | +2 → caution |
-| ≥ 30 new SSIDs / 30 s | +3 → alert |
+| ≥ 15 new SSIDs / 30 s | +2 |
+| ≥ 30 new SSIDs / 30 s | +3 |
 
 ---
 
@@ -180,8 +179,35 @@ All nine engines feed a single integer score. The LED state is driven by thresho
 | 3–5 | Yellow (caution) |
 | 6+ | Red (alert) |
 
-The score **decays by 1 point every 60 seconds** of quiet — the device self-resets if the
-threat disappears without needing a reboot.
+Point values assume standard sensitivity. A deauth source scores once per five-second
+window, plus any increase in severity. Broadcast evidence counts separately.
+Pwnagotchi evidence expires after 60 seconds without a valid observation.
+Each scan detector contributes its highest value across all APs during consecutive
+positive scans. A successful scan without that finding rearms the detector.
+This limits repeated alerts in dense networks but can combine distinct incidents.
+The score decays by one per quiet minute down to the sum of remaining scan and
+Pwnagotchi peaks. The button clears these peaks.
+
+Baseline SSID, security, channel and RSSI are frozen after learning. Matching uses
+the exact nonempty SSID and prefers the original BSSID. Unknown authentication
+does not establish encryption. WPA2/WPA3 transition mode is treated as WPA2.
+A new open AP on an already mixed open/encrypted SSID does not score as a clone.
+Missing-original points require all baseline APs for that SSID to be absent.
+The 96-slot table reuses the oldest inactive non-baseline entry when full.
+The flood tracker counts up to 64 distinct new SSIDs per window.
+
+### C6 passive coverage
+
+The Waveshare C6 interleaves channels 1, 6 and 11 with the other 2.4 GHz channels
+in the driver country range using 300 ms slots. If the range is unavailable the
+fallback is 1/6/11. Other profiles retain 1/6/11. Scans and BLE pauses preserve
+the schedule position. Wider coverage increases revisit times and can miss short
+bursts. Serial heartbeats include cumulative capture time (`listen_ms`), channel
+selection failures (`hop_errors`) and schedule length (`plan_slots`).
+
+**Backlog — LilyGO T-Dongle C5.** Keep the experimental target on 2.4 GHz until
+hardware is available to validate passive band switching, per-band coverage and
+cross-band security comparisons.
 
 ---
 
@@ -211,7 +237,7 @@ Seven more profiles share the same detection core. See `docs/hardware-matrix.md`
 | Button | Onboard `BOOT` button (`GPIO 9`, active-low — AP dump + score reset) |
 | USB | Native ESP32-C6 USB Serial/JTAG (`ARDUINO_USB_MODE=1`, `ARDUINO_USB_CDC_ON_BOOT=1`) |
 
-The landscape dashboard shows live threat state and score, AP count, current hopping channel (`1`/`6`/`11`), probe counter, baseline progress bar, last detection details, scan indicator, and uptime with flicker-free partial updates.
+The landscape dashboard shows live threat state and score, AP count, current hopping channel (driver-configured 2.4 GHz range), probe counter, baseline progress bar, last detection details, scan indicator, and uptime with flicker-free partial updates.
 
 #### Display States Preview (320×172 Landscape ST7789 + Onboard RGB LED)
 

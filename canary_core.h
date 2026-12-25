@@ -66,20 +66,56 @@ inline bool bytesEqual(const uint8_t* left, const uint8_t* right, size_t length)
     return left && right && memcmp(left, right, length) == 0;
 }
 
-inline uint8_t asciiLower(uint8_t value) {
-    return (value >= 'A' && value <= 'Z') ? static_cast<uint8_t>(value + ('a' - 'A')) : value;
+// Interleave the three common channels with a sweep of the remaining
+// driver-configured 2.4 GHz channels. Only schedule permitted channels.
+struct ChannelPlan {
+    uint8_t channels[28];
+    size_t count;
+
+    void configure(unsigned first, unsigned number) {
+        count = 0;
+        if (!first || first > 14 || !number || number > 15 - first) return;
+        const uint8_t common[] = {1, 6, 11};
+        uint8_t priority[3];
+        size_t n = 0;
+        for (auto ch : common)
+            if (ch >= first && ch < first + number) priority[n++] = ch;
+        size_t i = 0;
+        for (unsigned ch = first; ch < first + number; ++ch) {
+            if (ch == 1 || ch == 6 || ch == 11) continue;
+            if (n) channels[count++] = priority[i++ % n];
+            channels[count++] = static_cast<uint8_t>(ch);
+        }
+        while (i < n) channels[count++] = priority[i++];
+    }
+};
+
+inline bool sameSsid(const char* a, const char* b) {
+    return a && b && *a && strcmp(a, b) == 0;
 }
 
-inline bool ssidEqualIgnoreCase(const char* left, const char* right) {
-    if (!left || !right) return false;
-    while (*left && *right) {
-        if (asciiLower(static_cast<uint8_t>(*left)) != asciiLower(static_cast<uint8_t>(*right))) {
-            return false;
-        }
-        ++left;
-        ++right;
+// A continuous observation only contributes its strongest severity.
+struct Evidence {
+    int peak;
+    bool seen;
+
+    int observe(int points) {
+        if (points <= 0) return 0;
+        seen = true;
+        if (points <= peak) return 0;
+        const int delta = points - peak;
+        peak = points;
+        return delta;
     }
-    return *left == '\0' && *right == '\0';
+
+    void finishScan() {
+        if (!seen) peak = 0;
+        seen = false;
+    }
+};
+
+inline bool protectedAuth(AuthStrength auth) {
+    return auth != AUTH_UNKNOWN && auth != AUTH_OPEN;
 }
 
 inline CanaryState stateFor(bool baselineLearned, int score) {
@@ -238,9 +274,9 @@ inline AccessPointThreat evaluateAccessPointThreat(const AccessPointView& baseli
                                                    const AccessPointView& observed,
                                                    bool bssidIsNew) {
     AccessPointThreat result = {0, 0, 0};
-    if (!ssidEqualIgnoreCase(baseline.ssid, observed.ssid)) return result;
+    if (!sameSsid(baseline.ssid, observed.ssid)) return result;
 
-    if (observed.auth == AUTH_OPEN && baseline.auth != AUTH_OPEN) {
+    if (observed.auth == AUTH_OPEN && protectedAuth(baseline.auth)) {
         result.openClonePoints = 3;
         if (bssidIsNew) ++result.openClonePoints;
         if (observed.rssi > baseline.rssi + kRssiStrongerBy) ++result.openClonePoints;
@@ -267,8 +303,8 @@ inline AccessPointThreat evaluateAccessPointThreat(const AccessPointView& baseli
 inline int missingOriginalOpenClonePoints(const AccessPointView& baseline,
                                           const AccessPointView& observed,
                                           bool originalActive) {
-    if (originalActive || baseline.auth == AUTH_OPEN || observed.auth != AUTH_OPEN) return 0;
-    return ssidEqualIgnoreCase(baseline.ssid, observed.ssid) ? 3 : 0;
+    if (originalActive || !protectedAuth(baseline.auth) || observed.auth != AUTH_OPEN) return 0;
+    return sameSsid(baseline.ssid, observed.ssid) ? 3 : 0;
 }
 
 }  // namespace canary

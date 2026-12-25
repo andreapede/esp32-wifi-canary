@@ -45,8 +45,7 @@ using namespace canary;
 #define SCAN_INTERVAL_MS          20000
 
 // Channel hop (promiscuous mode)
-static const uint8_t HOP_CHANNELS[]    = {1, 6, 11};
-static const size_t  HOP_CHANNEL_COUNT = 3;
+static ChannelPlan g_plan = {{1, 6, 11}, 3};
 #define CHANNEL_DWELL_MS           300
 
 // ── Deauth / disassoc burst ───────────────────────────────────
@@ -156,6 +155,8 @@ typedef struct {
     unsigned long windowStart;
     int8_t        lastRssi;
     uint8_t       lastChannel;
+    Evidence      burst;
+    Evidence      broadcast;
     bool          inUse;
 } DeauthSrc;
 
@@ -282,11 +283,20 @@ static void emitEvent(const char* eventType, const char* detectorId,
     }
 }
 
+static Evidence g_pwnaEvidence = {};
+static Evidence g_scanEvidence[9] = {};
+
 static void scoreAdd(int pts, const char* detectorId, const char* reason,
                      const char* ssid = nullptr, const char* bssid = nullptr,
-                     int channel = -1, int rssi = -127) {
+                     int channel = -1, int rssi = -127, Evidence* evidence = nullptr) {
     if (pts <= 0 || !detectorEnabled(g_config, detectorId)) return;
     pts = sensitivityAdjusted(g_config, pts);
+    const uint8_t bit = detectorBit(detectorId);
+    if (!evidence && (bit == 1 || (bit >= 4 && bit <= 8)))
+        evidence = &g_scanEvidence[bit];
+    if (evidence) pts = evidence->observe(pts);
+    if (!pts) return;
+    g_lastDecay = millis();
     g_score = canary::addScore(g_score, pts);
     if (reason && reason[0]) {
         strncpy(g_scoreReason, reason, sizeof(g_scoreReason) - 1);
@@ -305,7 +315,9 @@ static void scoreAdd(int pts, const char* detectorId, const char* reason,
 static void scoreDecay() {
     if (millis() - g_lastDecay < SCORE_DECAY_INTERVAL_MS) return;
     g_lastDecay = millis();
-    if (g_score > 0) {
+    int floor = g_pwnaEvidence.peak;
+    for (const auto& e : g_scanEvidence) floor += e.peak;
+    if (g_score > floor) {
         g_score = canary::decayScore(g_score, SCORE_DECAY_AMOUNT);
         Serial.printf("[canary] score decay → %d\n", g_score);
         emitEvent("decay", "score_decay", -SCORE_DECAY_AMOUNT,
@@ -396,22 +408,43 @@ static void IRAM_ATTR wifiSniffer(void* buf, wifi_promiscuous_pkt_type_t type) {
     portEXIT_CRITICAL_ISR(&g_dqMux);
 }
 
+static uint32_t g_listenStarted = 0;
+static uint32_t g_listenMs = 0;
+static uint32_t g_hopErrors = 0;
+
+static uint32_t listenClock() {
+    return g_listenMs + (g_promisc ? millis() - g_listenStarted : 0);
+}
+
+static void tuneChannel() {
+    const uint8_t target = g_plan.channels[g_hopIdx];
+    if (esp_wifi_set_channel(target, WIFI_SECOND_CHAN_NONE) == ESP_OK)
+        g_curChannel = target;
+    else {
+        ++g_hopErrors;
+        g_curChannel = 0;
+    }
+    g_lastHop = millis();
+}
+
 static void promiscStart() {
     if (g_promisc) return;
     WiFi.mode(WIFI_STA);
     wifi_promiscuous_filter_t filt = { .filter_mask = WIFI_PROMIS_FILTER_MASK_MGMT };
     esp_wifi_set_promiscuous_filter(&filt);
     esp_wifi_set_promiscuous_rx_cb(&wifiSniffer);
-    esp_wifi_set_promiscuous(true);
-    g_hopIdx     = 0;
-    g_curChannel = HOP_CHANNELS[0];
-    esp_wifi_set_channel(g_curChannel, WIFI_SECOND_CHAN_NONE);
-    g_lastHop    = millis();
+    tuneChannel();
+    if (esp_wifi_set_promiscuous(true) != ESP_OK) {
+        Serial.println("[canary] passive capture unavailable");
+        return;
+    }
+    g_listenStarted = millis();
     g_promisc    = true;
 }
 
 static void promiscStop() {
     if (!g_promisc) return;
+    g_listenMs = listenClock();
     esp_wifi_set_promiscuous(false);
     g_promisc = false;
 }
@@ -419,10 +452,8 @@ static void promiscStop() {
 static void channelHop() {
     if (!g_promisc) return;
     if (millis() - g_lastHop < CHANNEL_DWELL_MS) return;
-    g_hopIdx     = (g_hopIdx + 1) % HOP_CHANNEL_COUNT;
-    g_curChannel = HOP_CHANNELS[g_hopIdx];
-    esp_wifi_set_channel(g_curChannel, WIFI_SECOND_CHAN_NONE);
-    g_lastHop    = millis();
+    g_hopIdx = (g_hopIdx + 1) % g_plan.count;
+    tuneChannel();
 }
 
 // ============================================================
@@ -452,8 +483,9 @@ static void drainDeauthQueue() {
         }
         if (!slot) {
             for (int i = 0; i < MAX_DEAUTH_SOURCES; i++) {
-                if (!g_deauthSrc[i].inUse) {
+                if (!g_deauthSrc[i].inUse || now - g_deauthSrc[i].windowStart > DEAUTH_WINDOW_MS) {
                     slot = &g_deauthSrc[i];
+                    *slot = {};
                     memcpy(slot->src, frame.src, 6);
                     slot->count = slot->broadcastCount = 0;
                     slot->windowStart = now;
@@ -465,6 +497,8 @@ static void drainDeauthQueue() {
         if (!slot) continue;
 
         if (now - slot->windowStart > DEAUTH_WINDOW_MS) {
+            slot->burst = {};
+            slot->broadcast = {};
             slot->count = slot->broadcastCount = 0;
             slot->windowStart = now;
         }
@@ -482,29 +516,31 @@ static void analyzeDeauthSources() {
         if (now - g_deauthSrc[i].windowStart > DEAUTH_WINDOW_MS) continue;
         uint32_t cnt  = g_deauthSrc[i].count;
         uint32_t bcnt = g_deauthSrc[i].broadcastCount;
+        auto& source = g_deauthSrc[i];
+        if (!cnt || !detectorEnabled(g_config, "deauth_burst")) continue;
         char sourceBuf[18];
         macStr(g_deauthSrc[i].src, sourceBuf);
         const int burstPoints = deauthBurstPoints(cnt);
-        if (burstPoints == 4) {
+        if (burstPoints == 4 && source.burst.peak < sensitivityAdjusted(g_config, burstPoints)) {
             scoreAdd(burstPoints, "deauth_burst",
                      "deauth/disassoc burst (alert-level rate)",
-                     nullptr, sourceBuf, g_deauthSrc[i].lastChannel, g_deauthSrc[i].lastRssi);
+                     nullptr, sourceBuf, source.lastChannel, source.lastRssi, &source.burst);
             Serial.printf("[canary] DEAUTH ALERT: %lu f/5s src=%02x:%02x:%02x:...\n",
                           (unsigned long)cnt,
                           g_deauthSrc[i].src[0], g_deauthSrc[i].src[1], g_deauthSrc[i].src[2]);
-        } else if (burstPoints == 2) {
+        } else if (burstPoints == 2 && !source.burst.peak) {
             scoreAdd(burstPoints, "deauth_burst",
                      "deauth/disassoc burst (elevated rate)",
-                     nullptr, sourceBuf, g_deauthSrc[i].lastChannel, g_deauthSrc[i].lastRssi);
+                     nullptr, sourceBuf, source.lastChannel, source.lastRssi, &source.burst);
             Serial.printf("[canary] DEAUTH caution: %lu f/5s src=%02x:%02x:%02x:...\n",
                           (unsigned long)cnt,
                           g_deauthSrc[i].src[0], g_deauthSrc[i].src[1], g_deauthSrc[i].src[2]);
         }
         const int broadcastPoints = broadcastDeauthPoints(bcnt);
-        if (broadcastPoints > 0) {
+        if (broadcastPoints > 0 && !source.broadcast.peak) {
             scoreAdd(broadcastPoints, "broadcast_deauth",
                      "broadcast deauth frames observed",
-                     nullptr, sourceBuf, g_deauthSrc[i].lastChannel, g_deauthSrc[i].lastRssi);
+                     nullptr, sourceBuf, source.lastChannel, source.lastRssi, &source.broadcast);
         }
     }
 }
@@ -514,7 +550,7 @@ static void analyzeDeauthSources() {
 // ============================================================
 
 static void analyzeProbeFlood() {
-    unsigned long now = millis();
+    unsigned long now = listenClock();
     if (now - g_probeWindowStart < PROBE_WINDOW_MS) return;
 
     portENTER_CRITICAL(&g_probeMux);
@@ -587,26 +623,29 @@ static void analyzePwnagotchi() {
     unsigned long now = millis();
 
     if (now - g_pwnaLastSeen > PWNA_SEEN_TIMEOUT_MS) {
+        g_pwnaEvidence = {};
         g_pwnaDetected = false;
         g_pwnaDeauth   = false;
         g_pwnaName[0]  = '\0';
         return;
     }
 
+    if (g_pwnaEvidence.peak >= sensitivityAdjusted(g_config, pwnagotchiPoints(g_pwnaDeauth)) ||
+        !detectorEnabled(g_config, "pwnagotchi")) return;
     if (g_pwnaDeauth) {
         char bssid[18];
         macStr(PWNA_MAC, bssid);
         scoreAdd(pwnagotchiPoints(true), "pwnagotchi",
                  "pwnagotchi detected: deauth policy ACTIVE",
-                 g_pwnaName, bssid, g_pwnaChannel, g_pwnaRssi);
-        Serial.printf("[canary] PWNAGOTCHI ALERT: '%s' is attacking (deauth=true) rssi=%d\n",
+                 g_pwnaName, bssid, g_pwnaChannel, g_pwnaRssi, &g_pwnaEvidence);
+        Serial.printf("[canary] PWNAGOTCHI ALERT: '%s' advertises deauth=true rssi=%d\n",
                       g_pwnaName[0] ? g_pwnaName : "?", g_pwnaRssi);
     } else {
         char bssid[18];
         macStr(PWNA_MAC, bssid);
         scoreAdd(pwnagotchiPoints(false), "pwnagotchi",
                  "pwnagotchi detected (passive mode)",
-                 g_pwnaName, bssid, g_pwnaChannel, g_pwnaRssi);
+                 g_pwnaName, bssid, g_pwnaChannel, g_pwnaRssi, &g_pwnaEvidence);
         Serial.printf("[canary] PWNAGOTCHI caution: '%s' rssi=%d (passive/harvesting)\n",
                       g_pwnaName[0] ? g_pwnaName : "?", g_pwnaRssi);
     }
@@ -623,6 +662,7 @@ static AuthStrength mapAuth(wifi_auth_mode_t m) {
         case WIFI_AUTH_WPA_PSK:         return AUTH_WPA;
         case WIFI_AUTH_WPA2_PSK:        return AUTH_WPA2;
         case WIFI_AUTH_WPA_WPA2_PSK:    return AUTH_WPA2;
+        case WIFI_AUTH_WPA2_WPA3_PSK:   return AUTH_WPA2;
         case WIFI_AUTH_WPA3_PSK:        return AUTH_WPA3;
         case WIFI_AUTH_WPA2_ENTERPRISE: return AUTH_WPA2E;
         default:                        return AUTH_UNKNOWN;
@@ -657,13 +697,27 @@ static KnownAP* upsertAP(const char* ssid, const uint8_t* bssid,
     unsigned long now = millis();
     KnownAP* e = findByBSSID(bssid);
     if (e) {
+        // Keep the learned identity, auth and signal reference immutable.
+        if (e->inBaseline) {
+            e->lastSeen = now;
+            e->activeScan = true;
+            return e;
+        }
         e->rssi = rssi; e->channel = ch; e->auth = auth;
         e->lastSeen = now; e->activeScan = true;
         if (!e->ssid[0] && ssid && ssid[0]) strncpy(e->ssid, ssid, SSID_LEN - 1);
         return e;
     }
-    if (g_apCount >= MAX_APS) return nullptr;
-    KnownAP* ap = &g_aps[g_apCount++];
+    KnownAP* ap = nullptr;
+    if (g_apCount < MAX_APS) {
+        ap = &g_aps[g_apCount++];
+    } else {
+        for (auto& entry : g_aps) {
+            if (entry.inBaseline || entry.activeScan) continue;
+            if (!ap || now - entry.lastSeen > now - ap->lastSeen) ap = &entry;
+        }
+        if (!ap) return nullptr;
+    }
     memset(ap, 0, sizeof(KnownAP));
     if (ssid) strncpy(ap->ssid, ssid, SSID_LEN - 1);
     memcpy(ap->bssid, bssid, 6);
@@ -694,15 +748,17 @@ static void updateSpamTracker(int scanCount) {
         for (int j = 0; j < g_spamCount; j++) {
             if (strcmp(g_spamSSIDs[j], ssid) == 0) { seenInWindow = true; break; }
         }
-        if (!seenInWindow && g_spamCount < MAX_SPAM_SSIDS_TRACKED)
-            strncpy(g_spamSSIDs[g_spamCount++], ssid, SSID_LEN - 1);
+        if (seenInWindow || g_spamCount >= MAX_SPAM_SSIDS_TRACKED) continue;
         bool inBaseline = false;
         for (int j = 0; j < g_apCount; j++) {
-            if (g_aps[j].inBaseline && strcasecmp(g_aps[j].ssid, ssid) == 0) {
+            if (g_aps[j].inBaseline && sameSsid(g_aps[j].ssid, ssid)) {
                 inBaseline = true; break;
             }
         }
-        if (!inBaseline && !seenInWindow) g_spamNew++;
+        if (!inBaseline) {
+            strncpy(g_spamSSIDs[g_spamCount++], ssid, SSID_LEN - 1);
+            g_spamNew++;
+        }
     }
     const int points = beaconFloodPoints(g_spamNew);
     if (points == 3) {
@@ -752,7 +808,17 @@ static void analyzeScanThreats(int scanCount) {
         KnownAP* baseAP = nullptr;
         for (int j = 0; j < g_apCount; j++) {
             if (!g_aps[j].inBaseline) continue;
-            if (strcasecmp(g_aps[j].ssid, ssid) != 0) continue;
+            if (!sameSsid(g_aps[j].ssid, ssid)) continue;
+            if (&g_aps[j] == thisEntry) {
+                baseAP = thisEntry;
+                break;
+            }
+            // A previously mixed network is not an encrypted-only SSID.
+            if (auth == AUTH_OPEN && g_aps[j].auth == AUTH_OPEN && bssidIsNew) {
+                baseAP = nullptr;
+                break;
+            }
+            if (g_aps[j].auth == AUTH_UNKNOWN) continue;
             if (!baseAP || g_aps[j].rssi > baseAP->rssi) baseAP = &g_aps[j];
         }
         if (!baseAP) continue;
@@ -808,7 +874,17 @@ static void analyzeScanThreats(int scanCount) {
     // ── Original encrypted AP absent + open clone present ────
     for (int j = 0; j < g_apCount; j++) {
         if (!g_aps[j].inBaseline)       continue;
-        if (g_aps[j].auth == AUTH_OPEN) continue;
+        if (!protectedAuth(g_aps[j].auth)) continue;
+        bool otherPresentOrOpen = false;
+        for (int k = 0; k < g_apCount; ++k) {
+            const auto& peer = g_aps[k];
+            if (peer.inBaseline && sameSsid(peer.ssid, g_aps[j].ssid) &&
+                (peer.activeScan || peer.auth == AUTH_OPEN)) {
+                otherPresentOrOpen = true;
+                break;
+            }
+        }
+        if (otherPresentOrOpen) continue;
         if (g_aps[j].activeScan)        continue;
         for (int i = 0; i < scanCount; i++) {
             uint8_t* observedBssid = WiFi.BSSID(i);
@@ -896,6 +972,7 @@ static void performScan(bool isBaseline) {
     } else {
         updateSpamTracker(n);
         analyzeScanThreats(n);
+        for (auto& e : g_scanEvidence) e.finishScan();
     }
 
     if (isBaseline) emitEvent("baseline", nullptr, 0, "baseline scan complete");
@@ -931,8 +1008,8 @@ static int           g_lastBleScore  = -1;
 static CanaryState   g_lastBleState  = STATE_STARTUP;
 static char          g_lastBleReason[72] = "";
 
-static void sendBleBeaconBurst(uint16_t burstMs = kBleDefaultBurstMs) {
 #if defined(CANARY_BLE_BEACON)
+static void sendBleBeaconBurst(uint16_t burstMs = kBleDefaultBurstMs) {
     const bool wasPromisc = g_promisc;
     if (wasPromisc) promiscStop();
     bleBeaconBroadcast(g_state, g_score, g_apCount, g_scoreReason, g_lastSsid,
@@ -944,10 +1021,8 @@ static void sendBleBeaconBurst(uint16_t burstMs = kBleDefaultBurstMs) {
     strncpy(g_lastBleReason, g_scoreReason, sizeof(g_lastBleReason) - 1);
     g_lastBleReason[sizeof(g_lastBleReason) - 1] = '\0';
     if (wasPromisc) promiscStart();
-#else
-    (void)burstMs;
-#endif
 }
+#endif
 
 static void tickBleBeacon() {
 #if defined(CANARY_BLE_BEACON)
@@ -970,6 +1045,8 @@ static void printHeartbeat() {
                   g_apCount, (unsigned long)g_probeSampled,
                   g_curChannel,
                   g_pwnaDetected ? (g_pwnaDeauth ? "ACTIVE" : "passive") : "none");
+    Serial.printf("[canary] listen_ms=%lu hop_errors=%lu plan_slots=%u\n",
+                  (unsigned long)listenClock(), (unsigned long)g_hopErrors, (unsigned)g_plan.count);
     emitEvent("status", nullptr, 0, g_scoreReason);
 }
 
@@ -993,6 +1070,10 @@ static void handleButton() {
         }
         const int clearedScore = g_score;
         g_score = 0;
+        for (auto& e : g_scanEvidence) e = {};
+        g_pwnaEvidence = {};
+        g_pwnaDetected = false;
+        memset(g_deauthSrc, 0, sizeof(g_deauthSrc));
         g_scoreReason[0] = '\0';
         g_lastSource[0] = '\0';
         g_lastSsid[0] = '\0';
@@ -1057,6 +1138,14 @@ void setup() {
 
     WiFi.mode(WIFI_STA);
     WiFi.disconnect();
+#if defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
+    wifi_country_t country = {};
+    if (esp_wifi_get_country(&country) == ESP_OK) {
+        ChannelPlan plan = {};
+        plan.configure(country.schan, country.nchan);
+        if (plan.count) g_plan = plan;
+    }
+#endif
     bleBeaconBegin();
 #if defined(CANARY_BOARD_T_DONGLE_C5)
     g_radio2gReady = esp_wifi_set_band_mode(WIFI_BAND_MODE_2G_ONLY) == ESP_OK;
@@ -1075,7 +1164,7 @@ void setup() {
     g_baselineScansDone = 0;
     g_score             = 0;
     g_pwnaDetected      = false;
-    g_probeWindowStart  = millis();
+    g_probeWindowStart  = listenClock();
     g_spamWindowStart   = millis();
     g_lastDecay         = millis();
     g_lastScan          = 0;
@@ -1083,7 +1172,9 @@ void setup() {
 
     Serial.println("[canary] setup done — starting baseline learning");
     emitEvent("boot", nullptr, 0, "starting baseline learning");
+#if defined(CANARY_BLE_BEACON)
     sendBleBeaconBurst();
+#endif
 }
 
 // ============================================================

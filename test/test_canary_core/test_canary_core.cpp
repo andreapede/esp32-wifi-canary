@@ -120,7 +120,7 @@ static void test_access_point_threats() {
     const uint8_t cloneBssid[6] = {0x90, 0x80, 0x70, 0x60, 0x50, 0x40};
     AccessPointView baseline = {"HotelWiFi", knownBssid, -60, AUTH_WPA3};
 
-    AccessPointView openClone = {"hotelwifi", cloneBssid, -45, AUTH_OPEN};
+    AccessPointView openClone = {"HotelWiFi", cloneBssid, -45, AUTH_OPEN};
     AccessPointThreat threat = evaluateAccessPointThreat(baseline, openClone, true);
     TEST_ASSERT_EQUAL(5, threat.openClonePoints);
     TEST_ASSERT_EQUAL(0, threat.downgradePoints);
@@ -137,8 +137,55 @@ static void test_access_point_threats() {
     TEST_ASSERT_EQUAL(0, missingOriginalOpenClonePoints(baseline, openClone, true));
 }
 
+static void test_evidence_lifecycle() {
+    Evidence e = {};
+    TEST_ASSERT_EQUAL(2, e.observe(2));
+    TEST_ASSERT_EQUAL(0, e.observe(2));
+    TEST_ASSERT_EQUAL(2, e.observe(4));
+    e.finishScan();
+    TEST_ASSERT_EQUAL(0, e.observe(4));
+    e.finishScan();
+    e.finishScan();
+    TEST_ASSERT_EQUAL(4, e.observe(4));
+}
+
+static void test_exact_network_identity() {
+    AccessPointView base = {"Lab", nullptr, -55, AUTH_WPA2};
+    AccessPointView ap = {"lab", nullptr, -55, AUTH_OPEN};
+    TEST_ASSERT_EQUAL(0, evaluateAccessPointThreat(base, ap, false).openClonePoints);
+    TEST_ASSERT_EQUAL(0, missingOriginalOpenClonePoints(base, ap, false));
+    ap.ssid = base.ssid;
+    TEST_ASSERT_EQUAL(3, evaluateAccessPointThreat(base, ap, false).openClonePoints);
+    base.auth = AUTH_UNKNOWN;
+    TEST_ASSERT_EQUAL(0, evaluateAccessPointThreat(base, ap, false).openClonePoints);
+    TEST_ASSERT_EQUAL(0, missingOriginalOpenClonePoints(base, ap, false));
+    TEST_ASSERT_FALSE(sameSsid("", ""));
+}
+
+static void test_channel_plan() {
+    ChannelPlan plan = {};
+    for (unsigned first = 1; first <= 14; ++first) {
+        for (unsigned n = 1; n <= 15 - first; ++n) {
+            plan.configure(first, n);
+            TEST_ASSERT_TRUE(plan.count <= sizeof(plan.channels));
+            bool seen[15] = {};
+            for (size_t i = 0; i < plan.count; ++i) {
+                unsigned ch = plan.channels[i];
+                TEST_ASSERT_TRUE(ch >= first && ch < first + n);
+                seen[ch] = true;
+            }
+            for (unsigned ch = first; ch < first + n; ++ch) TEST_ASSERT_TRUE(seen[ch]);
+        }
+    }
+    plan.configure(1, 15);
+    TEST_ASSERT_EQUAL(0, plan.count);
+}
+
 int main(int, char**) {
     UNITY_BEGIN();
+    RUN_TEST(test_channel_plan);
+    RUN_TEST(test_evidence_lifecycle);
+    RUN_TEST(test_exact_network_identity);
     RUN_TEST(test_score_and_state_boundaries);
     RUN_TEST(test_management_frame_parser_rejects_malformed_frames);
     RUN_TEST(test_management_frame_parser_extracts_subtype_and_addresses);

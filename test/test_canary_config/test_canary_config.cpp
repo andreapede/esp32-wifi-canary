@@ -1,6 +1,9 @@
 #include <unity.h>
 #include "canary_config.h"
 
+void setUp() {}
+void tearDown() {}
+
 using namespace canary;
 
 void test_default_config_is_valid() {
