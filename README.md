@@ -582,6 +582,19 @@ Press the button (GPIO 39) to:
 
 ---
 
+## Threshold Tuning for Dense Environments
+
+In quiet locations, the original upstream `probe_flood` defaults (`40` caution / `80` alert per 10 s) work well. However, in dense residential buildings, apartments, or offices with ~25–30 nearby 2.4 GHz APs and many idle phones/IoT devices, legitimate background probe traffic regularly sits around **40–75 probes / 10 s** with brief bursts up to **80–120**. Because score decay is `-1` every 60 s, recurring `+1` triggers every 30–60 s can accumulate into false `CAUTION` or even `ALERT` states without any real attack occurring.
+
+Based on a 14.5-hour live hardware capture on the Waveshare ESP32-C6-LCD-1.47 (28 nearby APs, 120 `probe_flood` events, median `47`, p90 `72`, max `120`, zero queue drops), this fork raises `kProbeCautionThreshold` to **`100`** and `kProbeAlertThreshold` to **`200`** in `canary_core.h`. The trade-off is ignoring mild probe spikes between 40 and 99 probes/10 s while eliminating chronic false positives and keeping full sensitivity on all higher-confidence detectors (deauth/disassoc bursts, evil twins, open clones, security downgrades, WiFi Pineapple OUI, Pwnagotchi, and beacon floods).
+
+To tune thresholds for your own environment:
+1. Run the device for several hours in its target location.
+2. Connect over serial at `115200` baud and run `dumplog` to inspect real `health.probes` values and confirm no other detectors fired.
+3. Adjust `kProbeCautionThreshold` / `kProbeAlertThreshold` in `canary_core.h` (and matching assertions in `test/test_canary_core/test_canary_core.cpp`), re-flash, and run `clearlog` to start a fresh log history.
+
+---
+
 ## Limitations
 
 - **False positives possible.** Enterprise networks, mesh systems, and busy venues can
