@@ -90,11 +90,15 @@ Counts 802.11 probe request frames (management subtype 4) in promiscuous mode in
 
 | Condition | Score |
 |-----------|-------|
-| ≥ 40 probes / 10 s | +1 |
-| ≥ 80 probes / 10 s | +3 |
+| ≥ 100 probes / 10 s | +1 |
+| ≥ 200 probes / 10 s | +3 |
 
-Intentionally lower-scored because busy venues (airports, conferences) generate legitimate
-probe noise. Most meaningful when combined with other signals.
+Intentionally lower-scored because busy venues and dense residential areas (~25–30 nearby APs)
+regularly generate 40–80 legitimate probe requests per 10 s (14.5 h hardware capture showed
+median 47, p90 72, sporadic peaks up to 120). Raising the thresholds from 40/80 to 100/200
+avoids chronic false alerts while still flagging sustained attack-tool floods and post-deauth
+client thrashing (trade-off: mild probe spikes between 40 and 99/10 s are ignored). Most
+meaningful when combined with other signals.
 
 ---
 

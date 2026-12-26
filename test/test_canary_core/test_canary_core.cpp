@@ -78,9 +78,9 @@ static void test_threshold_engines() {
     TEST_ASSERT_EQUAL(4, deauthBurstPoints(20));
     TEST_ASSERT_EQUAL(0, broadcastDeauthPoints(4));
     TEST_ASSERT_EQUAL(1, broadcastDeauthPoints(5));
-    TEST_ASSERT_EQUAL(0, probeFloodPoints(39));
-    TEST_ASSERT_EQUAL(1, probeFloodPoints(40));
-    TEST_ASSERT_EQUAL(3, probeFloodPoints(80));
+    TEST_ASSERT_EQUAL(0, probeFloodPoints(99));
+    TEST_ASSERT_EQUAL(1, probeFloodPoints(100));
+    TEST_ASSERT_EQUAL(3, probeFloodPoints(200));
     TEST_ASSERT_EQUAL(2, beaconFloodPoints(15));
     TEST_ASSERT_EQUAL(3, beaconFloodPoints(30));
 }
