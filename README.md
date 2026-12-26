@@ -360,7 +360,7 @@ Seven more profiles share the same detection core. See `docs/hardware-matrix.md`
 |-----------|--------|
 | MCU | ESP32-C6 (RISC-V 160 MHz, 2.4 GHz Wi-Fi 6). The tested board reported ESP32-C6FH8 with 8 MB flash. The build uses the 4 MB partition layout. |
 | Display | 1.47" IPS ST7789 (172×320, landscape 320×172 via SPI: `SCK=7`, `MISO=5`, `MOSI=6`, `CS=14`, `DC=15`, `RST=21`, `BL=22` PWM) |
-| LED | Onboard WS2812 RGB LED (`GPIO 8`, `NEO_GRB`) |
+| LED | Onboard WS2812 RGB LED (`GPIO 8`, `NEO_RGB`) |
 | Button | Onboard `BOOT` button (`GPIO 9`, active-low — AP dump + score reset) |
 | USB | Native ESP32-C6 USB Serial/JTAG (`ARDUINO_USB_MODE=1`, `ARDUINO_USB_CDC_ON_BOOT=1`) |
 

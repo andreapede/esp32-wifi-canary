@@ -70,12 +70,15 @@ inline const char* boardId() {
 #if defined(CANARY_NEOPIXEL)
   #if defined(CANARY_BOARD_T_DONGLE_C5)
 constexpr uint8_t kPixelPin = 11;
+constexpr neoPixelType kPixelOrder = NEO_GRB + NEO_KHZ800;
   #elif defined(CANARY_BOARD_WAVESHARE_C6_LCD_147)
 constexpr uint8_t kPixelPin = 8;
+constexpr neoPixelType kPixelOrder = NEO_RGB + NEO_KHZ800;
   #else
 constexpr uint8_t kPixelPin = 27;
+constexpr neoPixelType kPixelOrder = NEO_GRB + NEO_KHZ800;
   #endif
-static Adafruit_NeoPixel g_boardPixel(1, kPixelPin, NEO_GRB + NEO_KHZ800);
+static Adafruit_NeoPixel g_boardPixel(1, kPixelPin, kPixelOrder);
 #endif
 
 #if defined(CANARY_BOARD_T_DONGLE_C5)
